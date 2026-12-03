@@ -983,12 +983,40 @@ pub fn schedule_is_valid(schedule) {
     return false
 }
 
+// Bounds. Schedules never yield an instant outside the supported range
+// 0001-01-01T00:00:00Z..9999-12-31T23:59:59.999Z: a schedule that reaches the
+// upper edge simply stops (`schedule_occurrences` returns what fits,
+// `schedule_next` and `schedule_timeline` see no further occurrence, and
+// `schedule_next` has `ok` false). Nothing throws. An anchor outside the range
+// yields no occurrences at all.
+fn ts_min_ms() { return -62135596800000 }
+fn ts_max_ms() { return 253402300799999 }
+
+// Most months a schedule can span inside years 1..9999.
+fn max_month_offset() { return 120000 }
+
+// The anchor moved forward by `count * step` months, or `ok` false when that
+// lies past year 9999 (or is not a representable step). Step 0 is the anchor.
+fn month_candidate(anchor, count, step) {
+    if step == 0 { return ok_int(anchor) }
+    if count > max_month_offset() || step > max_month_offset() { return no_int() }
+    let months = count * step
+    if months > max_month_offset() { return no_int() }
+    let total = ts_year(anchor) * 12 + (ts_month(anchor) - 1) + months
+    if floor_div(total, 12) > 9999 { return no_int() }
+    let candidate = ts_add_months(anchor, months)
+    if candidate > ts_max_ms() { return no_int() }
+    return ok_int(candidate)
+}
+
 // Occurrences from `anchor` (inclusive) while `< end` when end is not null,
-// capped at `limit` (which must be positive). `end` is exclusive.
+// capped at `limit` (which must be positive). `end` is exclusive. Stops at
+// 9999-12-31T23:59:59.999Z whatever `end` and `limit` say.
 pub fn schedule_occurrences(schedule, anchor, end, limit) {
     let out = []
     if limit <= 0 { return out }
     if !schedule_is_valid(schedule) { return out }
+    if anchor < ts_min_ms() || anchor > ts_max_ms() { return out }
     let kind = schedule["kind"]
 
     if kind == "every" {
@@ -997,6 +1025,8 @@ pub fn schedule_occurrences(schedule, anchor, end, limit) {
         while len(out) < limit {
             if end != null && cursor >= end { return out }
             out.push(cursor)
+            // The next instant would pass the upper bound (or overflow).
+            if step > ts_max_ms() - cursor { return out }
             cursor = cursor + step
         }
         return out
@@ -1010,7 +1040,9 @@ pub fn schedule_occurrences(schedule, anchor, end, limit) {
             if end != null && cursor >= end { return out }
             out.push(cursor)
             step = step + 1
-            cursor = ts_add_months(anchor, count * step)
+            let next = month_candidate(anchor, count, step)
+            if !next.ok { return out }
+            cursor = next.value
         }
         return out
     }
@@ -1027,6 +1059,7 @@ pub fn schedule_occurrences(schedule, anchor, end, limit) {
     while produced < limit && steps < budget {
         if contains_int(days, date_weekday(day)) {
             let instant = day * 86400000 + clock
+            if instant > ts_max_ms() { return out }
             if instant >= anchor {
                 if end != null && instant >= end { return out }
                 out.push(instant)
@@ -1040,17 +1073,24 @@ pub fn schedule_occurrences(schedule, anchor, end, limit) {
 }
 
 // First occurrence strictly after `after`. `ok` is false for an invalid
-// schedule. A monthly schedule is solved arithmetically, so it finds the
-// answer however far out `after` is.
+// schedule, an anchor outside 0001..9999, or when no occurrence remains at or
+// before 9999-12-31T23:59:59.999Z (see the bounds note above). A monthly
+// schedule is solved arithmetically, so it finds the answer however far out
+// `after` is.
 pub fn schedule_next(schedule, anchor, after) {
     if !schedule_is_valid(schedule) { return no_int() }
+    if anchor < ts_min_ms() || anchor > ts_max_ms() { return no_int() }
+    if after >= ts_max_ms() { return no_int() }
     let kind = schedule["kind"]
 
     if kind == "every" {
         let step = schedule["span"]
         if after < anchor { return ok_int(anchor) }
+        if step > ts_max_ms() - after { return no_int() }
         let jumps = floor_div(after - anchor, step) + 1
-        return ok_int(anchor + jumps * step)
+        let candidate = anchor + jumps * step
+        if candidate > ts_max_ms() { return no_int() }
+        return ok_int(candidate)
     }
 
     if kind == "months" {
@@ -1063,8 +1103,9 @@ pub fn schedule_next(schedule, anchor, after) {
         if gap > 0 { step = floor_div(gap, count) }
         let last = step + 2
         while step <= last {
-            let candidate = ts_add_months(anchor, count * step)
-            if candidate > after { return ok_int(candidate) }
+            let candidate = month_candidate(anchor, count, step)
+            if !candidate.ok { return no_int() }
+            if candidate.value > after { return candidate }
             step = step + 1
         }
         return no_int()
@@ -1081,6 +1122,7 @@ pub fn schedule_next(schedule, anchor, after) {
         let day = start + offset
         if contains_int(days, date_weekday(day)) {
             let instant = day * 86400000 + clock
+            if instant > ts_max_ms() { return no_int() }
             if instant > after && instant >= anchor { return ok_int(instant) }
         }
         offset = offset + 1
@@ -1089,7 +1131,9 @@ pub fn schedule_next(schedule, anchor, after) {
 }
 
 // Occurrences as fixed-length slots, clipped to `end` and merged where they
-// overlap (kaal's Schedule::timeline). A non-positive slot yields [].
+// overlap (kaal's Schedule::timeline). A non-positive slot yields []. Slots are
+// also clipped to 9999-12-31T23:59:59.999Z (the last millisecond is not
+// representable as an exclusive end), and no slot starts past it.
 pub fn schedule_timeline(schedule, anchor, end, limit, slot) {
     let out = []
     if slot <= 0 { return out }
@@ -1097,9 +1141,9 @@ pub fn schedule_timeline(schedule, anchor, end, limit, slot) {
     let i = 0
     while i < len(occurrences) {
         let start = occurrences[i]
-        let stop = start + slot
-        let clipped = stop
-        if end != null && stop > end { clipped = end }
+        let clipped = ts_max_ms()
+        if slot <= ts_max_ms() - start { clipped = start + slot }
+        if end != null && clipped > end { clipped = end }
         out = timeline_insert(out, interval_new(start, clipped))
         i = i + 1
     }

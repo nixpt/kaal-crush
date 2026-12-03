@@ -9,6 +9,7 @@ Fixed
 - `ts_parse_rfc3339` rejects instants whose UTC value falls outside 0001-01-01..9999-12-31 (`0001-01-01T00:00:00+00:01`, `9999-12-31T23:59:59-00:01`).
 - `date_to_string` signs negative years (`-0005-06-01`) instead of printing garbage.
 - `date_add_months` (and so `ts_add_months`) throws when the result is outside years 1..9999. `date_add_days` and `ts_add_days` are bounded the same way, and `date_valid` / `date_ordinal_valid` reject years past 9999.
+- `schedule_occurrences`, `schedule_next` and `schedule_timeline` never yield an instant outside 0001-01-01..9999-12-31T23:59:59.999Z, for every cadence (`every`, `months` including years, `weekdays`). A schedule that reaches the upper edge stops cleanly: no further occurrences, `schedule_next` has `ok` false, nothing throws. An anchor outside the range yields none. Huge spans and month counts no longer overflow.
 - `span_to_iso8601` handles the minimum Int.
 - `interval_chunks` throws past `interval_chunks_max()` (100000) pieces; it, the timeline builders and `schedule_occurrences` append with `push` instead of rebuilding the array (O(n) instead of O(n^2)).
 
