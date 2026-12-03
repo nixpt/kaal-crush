@@ -82,6 +82,17 @@ fn main() {
         check_int("round no-op", ts_round(1234, -5), 1234)
 
         check_str("date of instant", date_to_string(date_of_instant(1700000000000)), "2023-11-14")
+
+        // The UTC value must stay within 0001..9999.
+        check_err("before year 1 in UTC", ts_parse_rfc3339("0001-01-01T00:00:00+00:01"))
+        check_err("before year 1 hours", ts_parse_rfc3339("0001-01-01T00:00:00+01:00"))
+        check_err("after year 9999 in UTC", ts_parse_rfc3339("9999-12-31T23:59:59-00:01"))
+        check_ok("year 1 start", ts_parse_rfc3339("0001-01-01T00:00:00Z"), -62135596800000)
+        check_ok("year 1 with positive offset ok", ts_parse_rfc3339("0001-01-01T01:00:00+01:00"), -62135596800000)
+        check_ok("year 9999 end", ts_parse_rfc3339("9999-12-31T23:59:59.999Z"), 253402300799999)
+        check_ok("year 9999 negative offset ok", ts_parse_rfc3339("9999-12-31T22:59:59.999-01:00"), 253402300799999)
+        check_err("leap second", ts_parse_rfc3339("2016-12-31T23:59:60Z"))
+        check_err("year zero", ts_parse_rfc3339("0000-01-01T00:00:00Z"))
     })
     suite_run(s, "text", "")
 }

@@ -73,6 +73,30 @@ fn main() {
         }
 
         check_str("normalise seconds", span_to_iso8601(90000), "PT1M30S")
+
+        // Fractional hours are scaled, not added as milliseconds.
+        check_ok("half hour", span_parse_iso8601("PT0.5H"), 1800000)
+        check_ok("one and a half hours", span_parse_iso8601("PT1.5H"), 5400000)
+        check_ok("quarter hour", span_parse_iso8601("PT0.25H"), 900000)
+        check_ok("negative half hour", span_parse_iso8601("-PT0.5H"), -1800000)
+        check_ok("hour fraction then minutes", span_parse_iso8601("PT0.5H15M"), 2700000)
+        check_ok("hour fraction truncates to ms", span_parse_iso8601("PT0.0001H"), 360)
+        check_ok("full ordered span", span_parse_iso8601("P1DT1H1M1.5S"), 90061500)
+        check_err("fraction on days", span_parse_iso8601("P0.5D"))
+
+        // Strictness: empty T part, duplicate and out-of-order units.
+        check_err("empty T part", span_parse_iso8601("P1DT"))
+        check_err("duplicate hours", span_parse_iso8601("PT1H1H"))
+        check_err("duplicate seconds", span_parse_iso8601("PT1S1S"))
+        check_err("duplicate days", span_parse_iso8601("P1D1D"))
+        check_err("seconds before hours", span_parse_iso8601("PT1S1H"))
+        check_err("minutes before hours", span_parse_iso8601("PT1M1H"))
+        check_err("seconds before minutes", span_parse_iso8601("PT1S1M"))
+        check_err("second T", span_parse_iso8601("PT1HT1M"))
+
+        // The minimum Int prints without overflowing and parses back.
+        let min_int = -9223372036854775807 - 1
+        check_str("min int", span_to_iso8601(min_int), "-P106751991167DT7H12M55.808S")
     })
     suite_run(s, "text", "")
 }

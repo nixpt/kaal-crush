@@ -90,7 +90,7 @@ fn main() {
     let span = { name: "span", help: "parse an ISO 8601 duration to milliseconds", positionals: [{ name: "duration", required: true, help: "P1DT2H" }] }
     let span_format = { name: "span-format", help: "format milliseconds as an ISO 8601 duration", positionals: [{ name: "ms", type: "int", required: true }] }
 
-    let spec = { name: "kaal", version: "0.1.0", about: "kaal.crush from the command line.", epilog: "Exit status: 0 ok, 2 bad arguments.", subcommands: [date, add_days_cmd, add_months_cmd, at, ts_add_days_cmd, ts_add_months_cmd, span, span_format] }
+    let spec = { name: "kaal", version: "0.1.1", about: "kaal.crush from the command line.", epilog: "Exit status: 0 ok, 2 bad arguments.", subcommands: [date, add_days_cmd, add_months_cmd, at, ts_add_days_cmd, ts_add_months_cmd, span, span_format] }
 
     facet_run(spec, { date: |args| => show_date(spec, args), "add-days": |args| => add_days(spec, args), "add-months": |args| => add_months(spec, args), at: |args| => show_instant(spec, args), "ts-add-days": |args| => instant_add_days(spec, args), "ts-add-months": |args| => instant_add_months(spec, args), span: |args| => show_span(spec, args), "span-format": |args| => format_span(spec, args) })
 }

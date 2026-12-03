@@ -1,0 +1,13 @@
+// Run by run-tests.sh with crush's DEFAULT step quota (no --max-steps): a
+// monthly schedule_next 100 years out must not need a raised quota.
+
+import kaal { schedule_months, schedule_next, ts_from_civil }
+
+fn main() {
+    let anchor = ts_from_civil(2024, 1, 31, 9, 30, 0, 0)
+    let after = ts_from_civil(2124, 3, 1, 0, 0, 0, 0)
+    let next = schedule_next(schedule_months(1), anchor, after)
+    if !next.ok { throw "far-future monthly schedule_next returned ok=false" }
+    if next.value != ts_from_civil(2124, 3, 31, 9, 30, 0, 0) { throw "far-future monthly schedule_next: wrong instant" }
+    print("quota_far_future ok")
+}

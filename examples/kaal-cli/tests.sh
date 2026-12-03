@@ -29,7 +29,7 @@ check "2023-11-15T22:13:20Z" ./run.sh ts-add-days 2023-11-14T22:13:20Z 1
 check "2024-01-14T22:13:20Z" ./run.sh ts-add-months 2023-11-14T22:13:20Z 2
 check "93600000 ms" ./run.sh span P1DT2H
 check "PT1H30M" ./run.sh span-format 5400000
-check "kaal 0.1.0" ./run.sh --version
+check "kaal 0.1.1" ./run.sh --version
 
 # Bad arguments exit 2 (facet's contract), and still say why.
 if ./run.sh date nope >/dev/null 2>&1; then

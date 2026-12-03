@@ -4,7 +4,7 @@
 import kaal { interval_new, interval_empty, interval_from_start, interval_duration }
 import kaal { interval_is_empty, interval_contains, interval_contains_interval }
 import kaal { interval_intersects, interval_touches_or_overlaps, interval_intersection }
-import kaal { interval_hull, interval_shift, interval_equals, interval_chunks }
+import kaal { interval_hull, interval_shift, interval_equals, interval_chunks, interval_chunks_max }
 import kaal { interval_to_string, span_seconds }
 import lib.support { check_int, check_str, check_bool, check_false }
 import crush_test { suite_new, suite_test, suite_run }
@@ -81,6 +81,21 @@ fn main() {
         check_str("pre epoch", pre_epoch, "1969-12-31T23:59:59Z/1970-01-01T00:00:00Z")
         let empty_text = interval_to_string(interval_empty(0))
         check_str("empty text", empty_text, "1970-01-01T00:00:00Z/1970-01-01T00:00:00Z")
+
+        // Chunks build with push and are capped.
+        let big = interval_chunks(interval_new(0, 5000), 1)
+        check_int("5000 chunks", len(big), 5000)
+        check_int("last chunk end", big[4999].end, 5000)
+        let limit = interval_chunks_max()
+        check_int("cap value", limit, 100000)
+        check_int("at the cap", len(interval_chunks(interval_new(0, 100000), 100000)), 1)
+        let capped = false
+        try {
+            interval_chunks(interval_new(0, 1000000000000), 1)
+        } catch e {
+            capped = true
+        }
+        check_bool("past the cap throws", capped)
     })
     suite_run(s, "text", "")
 }
