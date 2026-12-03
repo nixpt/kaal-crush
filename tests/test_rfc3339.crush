@@ -93,6 +93,31 @@ fn main() {
         check_ok("year 9999 negative offset ok", ts_parse_rfc3339("9999-12-31T22:59:59.999-01:00"), 253402300799999)
         check_err("leap second", ts_parse_rfc3339("2016-12-31T23:59:60Z"))
         check_err("year zero", ts_parse_rfc3339("0000-01-01T00:00:00Z"))
+
+        // ts_add_months / ts_add_days stay inside 0001..9999.
+        let last_year = ts_from_civil(9999, 5, 28, 12, 0, 0, 0)
+        let ts_above = false
+        try {
+            ts_add_months(last_year, 12)
+        } catch e {
+            ts_above = true
+        }
+        check_bool("ts_add_months above 9999 throws", ts_above)
+        check_str("ts_add_months within", ts_to_rfc3339(ts_add_months(last_year, 7)), "9999-12-28T12:00:00Z")
+        let ts_days_above = false
+        try {
+            ts_add_days(ts_from_civil(9999, 12, 31, 12, 0, 0, 0), 1)
+        } catch e {
+            ts_days_above = true
+        }
+        check_bool("ts_add_days above 9999 throws", ts_days_above)
+        let ts_days_below = false
+        try {
+            ts_add_days(ts_from_civil(1, 1, 1, 12, 0, 0, 0), -1)
+        } catch e {
+            ts_days_below = true
+        }
+        check_bool("ts_add_days below year 1 throws", ts_days_below)
     })
     suite_run(s, "text", "")
 }

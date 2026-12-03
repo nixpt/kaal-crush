@@ -359,9 +359,9 @@ pub fn date_days_in_month(y, m) {
     return 31
 }
 
-// Year 1 or later, month 1..12, day in that month.
+// Year 1..9999, month 1..12, day in that month.
 pub fn date_valid(y, m, d) {
-    if y < 1 { return false }
+    if y < 1 || y > 9999 { return false }
     let length = date_days_in_month(y, m)
     if length == 0 { return false }
     return d >= 1 && d <= length
@@ -431,7 +431,7 @@ pub fn date_ordinal(days) {
 }
 
 pub fn date_ordinal_valid(y, ordinal) {
-    if y < 1 { return false }
+    if y < 1 || y > 9999 { return false }
     if ordinal < 1 { return false }
     if ordinal > 365 {
         if ordinal == 366 && date_is_leap(y) { return true }
@@ -445,17 +445,22 @@ pub fn date_from_ordinal(y, ordinal) {
     return date_ymd(y, 1, 1) + ordinal - 1
 }
 
+// Throws when the result is outside 0001-01-01..9999-12-31, like
+// `date_add_months`. (`date_ymd` and `date_from_ordinal` are total and assume
+// valid input; check `date_valid` / `date_ordinal_valid` first.)
 pub fn date_add_days(days, count) {
-    return days + count
+    let result = days + count
+    if result < -719162 || result > 2932896 { throw "kaal: date_add_days: result is outside years 1..9999" }
+    return result
 }
 
 // Calendar months, clamping the day to the end of the target month — so
 // 2024-01-31 + 1 month is 2024-02-29, as in kaal and chrono. Throws when the
-// result would fall before year 1 (dates start at 0001-01-01).
+// result would fall outside years 1..9999 (0001-01-01..9999-12-31).
 pub fn date_add_months(days, months) {
     let total = date_year(days) * 12 + (date_month(days) - 1) + months
     let y = floor_div(total, 12)
-    if y < 1 { throw "kaal: date_add_months: result is before year 1" }
+    if y < 1 || y > 9999 { throw "kaal: date_add_months: result is outside years 1..9999" }
     let m = floor_mod(total, 12) + 1
     let d = min_int(date_day(days), date_days_in_month(y, m))
     return date_ymd(y, m, d)
@@ -623,12 +628,16 @@ pub fn ts_parse_rfc3339(text) {
     return ok_int(instant)
 }
 
-// Add elapsed time, keeping the time of day.
+// Add elapsed time, keeping the time of day. Throws when the result is
+// outside 0001-01-01T00:00:00Z..9999-12-31T23:59:59.999Z.
 pub fn ts_add_days(instant, count) {
-    return instant + count * 86400000
+    let result = instant + count * 86400000
+    if result < -62135596800000 || result > 253402300799999 { throw "kaal: ts_add_days: result is outside years 1..9999" }
+    return result
 }
 
-// Add calendar months, clamping the day and keeping the time of day.
+// Add calendar months, clamping the day and keeping the time of day. Throws
+// like `date_add_months` when the result is outside years 1..9999.
 pub fn ts_add_months(instant, months) {
     return date_add_months(date_of_instant(instant), months) * 86400000 + time_of_day(instant)
 }
