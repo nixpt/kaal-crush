@@ -1,0 +1,77 @@
+// Run by run-tests.sh with crush's DEFAULT step quota (no --max-steps).
+// Schedules stop cleanly at 9999-12-31T23:59:59.999Z instead of passing it or
+// throwing. A failed check throws, which makes the run exit non-zero.
+
+import kaal { schedule_every, schedule_months, schedule_weekdays, schedule_occurrences }
+import kaal { schedule_next, schedule_timeline, ts_from_civil, ts_to_rfc3339, span_days, span_hours }
+import kaal { timeline_bounding, interval_duration }
+import lib.support { check_int, check_str, check_bool, check_false, check_ok, check_err }
+
+fn at(y, m, d, hh, mm) {
+    return ts_from_civil(y, m, d, hh, mm, 0, 0)
+}
+
+fn main() {
+    let max_ms = 253402300799999
+
+    // every: crosses 9999-12-31 and stops there.
+    let daily = schedule_every(span_days(1))
+    let tail = schedule_occurrences(daily, at(9999, 12, 29, 6, 0), null, 100)
+    check_int("daily count", len(tail), 3)
+    check_str("daily last", ts_to_rfc3339(tail[2]), "9999-12-31T06:00:00Z")
+    check_err("daily next after last", schedule_next(daily, at(9999, 12, 29, 6, 0), tail[2]))
+    check_ok("daily next before last", schedule_next(daily, at(9999, 12, 29, 6, 0), tail[1]), tail[2])
+    check_err("daily next at the edge", schedule_next(daily, 0, max_ms))
+    check_err("daily next far past the edge", schedule_next(daily, 0, 9000000000000000000))
+
+    // A huge span neither overflows nor yields a second occurrence.
+    let huge = schedule_every(9000000000000000000)
+    check_int("huge span count", len(schedule_occurrences(huge, 0, null, 5)), 1)
+    check_err("huge span next", schedule_next(huge, 0, 0))
+
+    // months: the last occurrence is on or before 9999-12-31.
+    let monthly = schedule_months(1)
+    let near = schedule_occurrences(monthly, at(9999, 10, 31, 9, 30), null, 50)
+    check_int("monthly count", len(near), 3)
+    check_str("monthly last", ts_to_rfc3339(near[2]), "9999-12-31T09:30:00Z")
+    check_err("monthly next after last", schedule_next(monthly, at(9999, 10, 31, 9, 30), near[2]))
+    check_ok("monthly next before last", schedule_next(monthly, at(9999, 10, 31, 9, 30), near[1]), near[2])
+
+    let yearly = schedule_occurrences(schedule_months(12), at(9997, 2, 28, 0, 0), null, 50)
+    check_int("yearly count", len(yearly), 3)
+    check_err("yearly next after last", schedule_next(schedule_months(12), at(9997, 2, 28, 0, 0), yearly[2]))
+
+    // A cadence too large to step still yields the anchor and stops.
+    let giant = schedule_months(9000000000000000000)
+    check_int("giant months count", len(schedule_occurrences(giant, at(2024, 1, 31, 0, 0), null, 5)), 1)
+    check_err("giant months next", schedule_next(giant, at(2024, 1, 31, 0, 0), at(2024, 1, 31, 0, 0)))
+    check_ok("giant months next before anchor", schedule_next(giant, at(2024, 1, 31, 0, 0), 0), at(2024, 1, 31, 0, 0))
+
+    // weekdays: 9999-12-31 is a Friday.
+    let fridays = schedule_weekdays([5])
+    let fri = schedule_occurrences(fridays, at(9999, 12, 10, 12, 0), null, 20)
+    check_int("friday count", len(fri), 4)
+    check_str("friday last", ts_to_rfc3339(fri[3]), "9999-12-31T12:00:00Z")
+    check_err("friday next after last", schedule_next(fridays, at(9999, 12, 10, 12, 0), fri[3]))
+    check_ok("friday next before last", schedule_next(fridays, at(9999, 12, 10, 12, 0), fri[2]), fri[3])
+    let mondays = schedule_weekdays([1])
+    check_err("monday next past the last monday", schedule_next(mondays, at(9999, 12, 20, 12, 0), at(9999, 12, 27, 12, 0)))
+
+    // A far end bound does not extend a schedule past the edge.
+    let bounded = schedule_occurrences(daily, at(9999, 12, 30, 0, 0), 9000000000000000000, 100)
+    check_int("end past the edge", len(bounded), 2)
+
+    // Timelines clip to the edge.
+    let slots = schedule_timeline(daily, at(9999, 12, 30, 12, 0), null, 100, span_days(2))
+    check_bool("timeline ends at the edge", timeline_bounding(slots).end <= max_ms)
+
+    // Anchors outside the range yield nothing.
+    check_int("anchor before year 1", len(schedule_occurrences(daily, -62135596800001, null, 5)), 0)
+    check_int("anchor after year 9999", len(schedule_occurrences(daily, max_ms + 1, null, 5)), 0)
+    check_err("next with anchor outside", schedule_next(daily, max_ms + 1, 0))
+
+    // Interior behaviour is unchanged.
+    check_ok("interior every", schedule_next(daily, 0, 0), 86400000)
+    check_ok("interior monthly", schedule_next(monthly, at(2024, 1, 31, 9, 30), at(2024, 2, 1, 0, 0)), at(2024, 2, 29, 9, 30))
+    print("quota_schedule_bounds ok")
+}
