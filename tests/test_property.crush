@@ -1,0 +1,56 @@
+// Seeded property tests: instant -> text -> instant, civil -> instant -> civil,
+// and interval invariants, over random values.
+
+import crush_test { suite_new, suite_prop, suite_run, assert_eq, assert_true }
+import kaal
+
+fn main() {
+    let s = suite_new("kaal.property", "tests/test_property.crush")
+
+    suite_prop(s, "rfc3339 round trips", 5, 40, |_i| {
+        return math.random_int(-2000000, 2000000) * 1000
+        }, |instant| {
+            let text = kaal.ts_to_rfc3339(instant)
+            let back = kaal.ts_parse_rfc3339(text)
+            assert_true(back.ok, "parses " + text)
+            assert_eq(back.value, instant, "round trip " + text)
+    })
+
+    suite_prop(s, "civil fields round trip", 9, 40, |_i| {
+        let year = math.random_int(1970, 2100)
+        let month = math.random_int(1, 12)
+        let day = math.random_int(1, 28)
+        let hour = math.random_int(0, 23)
+        let minute = math.random_int(0, 59)
+        return [year, month, day, hour, minute]
+        }, |c| {
+            let instant = kaal.ts_from_civil(c[0], c[1], c[2], c[3], c[4], 0, 0)
+            assert_eq(kaal.ts_year(instant), c[0], "year")
+            assert_eq(kaal.ts_month(instant), c[1], "month")
+            assert_eq(kaal.ts_day(instant), c[2], "day")
+            assert_eq(kaal.ts_hour(instant), c[3], "hour")
+            assert_eq(kaal.ts_minute(instant), c[4], "minute")
+    })
+
+    suite_prop(s, "date text round trips", 17, 40, |_i| {
+        return math.random_int(-100000, 100000)
+        }, |day| {
+            let text = kaal.date_to_string(day)
+            let back = kaal.date_parse(text)
+            assert_true(back.ok, "parses " + text)
+            assert_eq(back.value, day, "round trip " + text)
+    })
+
+    suite_prop(s, "an interval contains its start and keeps its length", 23, 40, |_i| {
+        let start = math.random_int(-1000000000, 1000000000)
+        let length = math.random_int(1, 1000000)
+        return [start, length]
+        }, |pair| {
+            let start = pair[0]
+            let interval = kaal.interval_new(start, start + pair[1])
+            assert_true(kaal.interval_contains(interval, start), "contains start")
+            assert_eq(kaal.interval_duration(interval), pair[1], "duration")
+    })
+
+    suite_run(s, "text", "")
+}

@@ -1,0 +1,87 @@
+// Tests for RFC 3339 instants in kaal.crush. An instant is Int epoch
+// milliseconds, UTC.
+
+import kaal { ts_parse_rfc3339, ts_to_rfc3339, ts_to_string, ts_from_civil, ts_civil_valid }
+import kaal { ts_year, ts_month, ts_day, ts_hour, ts_minute, ts_second, ts_millisecond }
+import kaal { ts_weekday, ts_add_days, ts_add_months, ts_trunc, ts_round, date_of_instant }
+import kaal { date_to_string }
+import lib.support { check_int, check_str, check_bool, check_false, check_ok, check_err }
+import crush_test { suite_new, suite_test, suite_run }
+
+fn main() {
+    let s = suite_new("kaal.rfc3339", "tests/test_rfc3339.crush")
+    suite_test(s, "rfc3339", || {
+        // 2023-11-14T22:13:20Z is Unix second 1700000000.
+        check_ok("whole second", ts_parse_rfc3339("2023-11-14T22:13:20Z"), 1700000000000)
+        check_ok("fraction", ts_parse_rfc3339("2023-11-14T22:13:20.5Z"), 1700000000500)
+        check_ok("millis", ts_parse_rfc3339("2023-11-14T22:13:20.250Z"), 1700000000250)
+        check_ok("lowercase", ts_parse_rfc3339("2023-11-14t22:13:20z"), 1700000000000)
+        check_ok("offset", ts_parse_rfc3339("2023-11-15T07:13:20+09:00"), 1700000000000)
+        check_ok("negative offset", ts_parse_rfc3339("2023-11-14T17:13:20-05:00"), 1700000000000)
+        check_ok("half hour offset", ts_parse_rfc3339("2023-11-15T03:43:20+05:30"), 1700000000000)
+        check_ok("long fraction", ts_parse_rfc3339("2023-11-14T22:13:20.1239Z"), 1700000000123)
+
+        check_err("no zone", ts_parse_rfc3339("2023-11-14T22:13:20"))
+        check_err("bad day", ts_parse_rfc3339("2023-02-29T00:00:00Z"))
+        check_err("hour 24", ts_parse_rfc3339("2023-11-14T24:00:00Z"))
+        check_err("junk", ts_parse_rfc3339("nope"))
+        check_err("trailing junk", ts_parse_rfc3339("2023-11-14T22:13:20Zx"))
+        check_err("short year", ts_parse_rfc3339("202-11-14T22:13:20Z"))
+        check_err("bad offset", ts_parse_rfc3339("2023-11-14T22:13:20+9:00"))
+        check_err("missing seconds", ts_parse_rfc3339("2023-11-14T22:13Z"))
+        // Byte offsets into a multibyte character used to panic `str.substring`.
+        check_err("non-ascii hour", ts_parse_rfc3339("2026-12-03T1é:00:00Z"))
+        check_err("non-ascii second", ts_parse_rfc3339("2026-12-03T10:00:0éZ"))
+        check_err("non-ascii year", ts_parse_rfc3339("2026-12-03T10:00:00Zé"))
+
+        check_str("format whole", ts_to_rfc3339(1700000000000), "2023-11-14T22:13:20Z")
+        check_str("format fraction", ts_to_rfc3339(1700000000500), "2023-11-14T22:13:20.500Z")
+        check_str("format before epoch", ts_to_rfc3339(-1000), "1969-12-31T23:59:59Z")
+        check_str("format epoch", ts_to_rfc3339(0), "1970-01-01T00:00:00Z")
+        check_str("offset round trip", ts_to_rfc3339(1700000000500), "2023-11-14T22:13:20.500Z")
+
+        // Accessors read the UTC civil value.
+        let instant = 1700000000500
+        check_int("year", ts_year(instant), 2023)
+        check_int("month", ts_month(instant), 11)
+        check_int("day", ts_day(instant), 14)
+        check_int("hour", ts_hour(instant), 22)
+        check_int("minute", ts_minute(instant), 13)
+        check_int("second", ts_second(instant), 20)
+        check_int("millisecond", ts_millisecond(instant), 500)
+        check_int("weekday", ts_weekday(instant), 2)
+        check_str("text", ts_to_string(instant), "2023-11-14 22:13:20.500")
+        check_str("text whole", ts_to_string(1700000000000), "2023-11-14 22:13:20")
+
+        check_str("before epoch", ts_to_string(-1000), "1969-12-31 23:59:59")
+
+        // ts_from_civil is the inverse.
+        check_int("from civil", ts_from_civil(2023, 11, 14, 22, 13, 20, 500), instant)
+        check_int("from civil epoch", ts_from_civil(1970, 1, 1, 0, 0, 0, 0), 0)
+        check_bool("civil valid", ts_civil_valid(2024, 2, 29, 23, 59, 59, 999))
+        check_false("leap second", ts_civil_valid(2024, 1, 1, 0, 0, 60, 0))
+        check_false("bad hour", ts_civil_valid(2024, 1, 1, 24, 0, 0, 0))
+        check_false("bad ms", ts_civil_valid(2024, 1, 1, 0, 0, 0, 1000))
+
+        check_str("add day", date_to_string(date_of_instant(ts_add_days(instant, 1))), "2023-11-15")
+        let in_two = date_to_string(date_of_instant(ts_add_months(instant, 2)))
+        check_str("add month", in_two, "2024-01-14")
+        check_int("add month keeps time", ts_hour(ts_add_months(instant, 2)), 22)
+        let clamped = ts_add_months(ts_from_civil(2024, 1, 31, 6, 0, 0, 0), 1)
+        check_str("month clamp", date_to_string(date_of_instant(clamped)), "2024-02-29")
+
+        // Rounding and truncation count whole units from the epoch.
+        check_int("trunc", ts_trunc(1700000000750, 1000), 1700000000000)
+        check_int("trunc minute", ts_trunc(1700000030000, 60000), 1699999980000)
+        check_int("trunc negative", ts_trunc(-1500, 1000), -2000)
+        check_int("round up", ts_round(1700000000500, 1000), 1700000001000)
+        check_int("round down", ts_round(1700000000499, 1000), 1700000000000)
+        check_int("round negative half", ts_round(-1500, 1000), -2000)
+        check_int("round positive half", ts_round(1500, 1000), 2000)
+        check_int("trunc no-op", ts_trunc(1234, 0), 1234)
+        check_int("round no-op", ts_round(1234, -5), 1234)
+
+        check_str("date of instant", date_to_string(date_of_instant(1700000000000)), "2023-11-14")
+    })
+    suite_run(s, "text", "")
+}

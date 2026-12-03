@@ -1,0 +1,11 @@
+[capsule]
+name        = "kaal"
+version     = "0.1.0"
+description = "The pure-Crush core of kaal: civil dates, spans, RFC 3339 instants, intervals, timelines and schedules."
+entry       = "src/kaal.crush"
+language    = "crush"
+category    = "library"
+
+[capabilities]
+required = []
+optional = []

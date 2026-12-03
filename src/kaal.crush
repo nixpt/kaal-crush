@@ -1,0 +1,1033 @@
+// kaal.crush — the pure-Crush core of the kaal Rust crate.
+//
+// Scope: civil dates, spans, RFC 3339 instants, intervals, timelines and
+// schedules. Not here, on purpose: time zones (kaal reads TZif files; that
+// needs --fs and binary parsing), the non-Gregorian calendars, and HOTP/TOTP
+// (SHA needs bitwise ops, which Crush does not have). Use the kaal-ffi wrapper
+// in ../kaal-crush-demo for those.
+//
+// Units and representation. Instants and spans are Int **epoch milliseconds**,
+// UTC — the same unit as Crush's own `time.now_ms` / `time.format`, so values
+// move between the two without conversion. One Int covers +/-292 million
+// years, so every civil date kaal supports fits; sub-millisecond precision is
+// not modelled. A **Date is simply its Int day number** since 1970-01-01 (no
+// wrapper struct), which keeps date arithmetic and comparisons as plain Int
+// math and lets a date sit in an array or a map unchanged.
+//
+// There are no nulls in this API. The Crush type checker does not narrow an
+// `optional<T>`: `date_parse(...) == null` and `x.y` on a nullable struct are
+// both compile errors. So fallible operations return `Outcome { ok, value }`,
+// and numeric constructors document a precondition plus a predicate
+// (`date_valid`, `ts_civil_valid`, `date_ordinal_valid`) to check it. Callers
+// can therefore branch on `outcome.ok` and read `outcome.value` with no
+// narrowing problem anywhere.
+//
+// A Timeline is a plain array of Interval in canonical order (sorted,
+// disjoint, merged) and a Schedule is a map, because a struct field cannot
+// have an array type in Crush. Everything is functions: no impl blocks.
+//
+// No capability is used, so a program importing this needs no grant at all.
+
+// ---------------------------------------------------------------------------
+// Outcome — the result of a fallible operation
+// ---------------------------------------------------------------------------
+
+struct Outcome { ok: Bool, value: Int }
+
+fn ok_int(value) {
+    return Outcome { ok: true, value: value }
+}
+
+fn no_int() {
+    return Outcome { ok: false, value: 0 }
+}
+
+// ---------------------------------------------------------------------------
+// Integer and string helpers
+// ---------------------------------------------------------------------------
+
+// Crush's `/` truncates toward zero and `%` follows the dividend; the civil
+// algorithms below need Euclidean floor semantics.
+fn floor_div(a, b) {
+    let q = a / b
+    if a % b != 0 {
+        if (a < 0) != (b < 0) { return q - 1 }
+    }
+    return q
+}
+
+fn floor_mod(a, b) {
+    return a - floor_div(a, b) * b
+}
+
+fn min_int(a, b) {
+    if a < b { return a }
+    return b
+}
+
+fn max_int(a, b) {
+    if a > b { return a }
+    return b
+}
+
+fn abs_int(a) {
+    if a < 0 { return 0 - a }
+    return a
+}
+
+fn digits() {
+    return "0123456789"
+}
+
+fn is_digit(ch) {
+    return str.index_of(digits(), ch) >= 0
+}
+
+fn digit_value(ch) {
+    return str.index_of(digits(), ch)
+}
+
+fn int_to_str(n) {
+    return str.format("{}", n)
+}
+
+// A run of decimal digits with no sign. -1 when empty or not all digits:
+// digits are never negative, so -1 is unambiguous and, unlike null, is a
+// value the checker lets these callers compare.
+fn digits_to_int(text) {
+    if str.len(text) == 0 { return -1 }
+    let value = 0
+    let i = 0
+    while i < str.len(text) {
+        let d = digit_value(str.char_at(text, i))
+        if d < 0 { return -1 }
+        value = value * 10 + d
+        i = i + 1
+    }
+    return value
+}
+
+// The parsers below slice at fixed byte offsets, and `str.substring` panics
+// when an offset lands inside a multibyte character. Their formats are ASCII,
+// so anything else is rejected before slicing; `char_at` yields one byte per
+// ASCII character and a longer slice for any other.
+fn ascii_only(text) {
+    let n = str.len(text)
+    let i = 0
+    while i < n {
+        if str.len(str.char_at(text, i)) != 1 { return false }
+        i = i + 1
+    }
+    return true
+}
+
+// `count` digits at `start`. -1 when the run is short or holds a non-digit.
+fn read_fixed(text, start, count) {
+    let stop = start + count
+    if stop > str.len(text) { return -1 }
+    return digits_to_int(str.substring(text, start, stop))
+}
+
+fn pad2(n) {
+    return str.pad_left(int_to_str(n), 2, "0")
+}
+
+fn pad3(n) {
+    return str.pad_left(int_to_str(n), 3, "0")
+}
+
+fn pad4(n) {
+    return str.pad_left(int_to_str(n), 4, "0")
+}
+
+fn trim_trailing_zeros(text) {
+    while str.len(text) > 1 && str.ends_with(text, "0") {
+        text = str.substring(text, 0, str.len(text) - 1)
+    }
+    return text
+}
+
+fn contains_int(items, value) {
+    let i = 0
+    while i < len(items) {
+        if items[i] == value { return true }
+        i = i + 1
+    }
+    return false
+}
+
+// ---------------------------------------------------------------------------
+// Span — a signed duration in milliseconds
+// ---------------------------------------------------------------------------
+
+pub fn span_millis(n) { return n }
+pub fn span_seconds(n) { return n * 1000 }
+pub fn span_minutes(n) { return n * 60000 }
+pub fn span_hours(n) { return n * 3600000 }
+pub fn span_days(n) { return n * 86400000 }
+pub fn span_weeks(n) { return n * 604800000 }
+
+pub fn span_add(a, b) { return a + b }
+pub fn span_sub(a, b) { return a - b }
+pub fn span_mul(span, factor) { return span * factor }
+pub fn span_neg(span) { return 0 - span }
+pub fn span_abs(span) { return abs_int(span) }
+pub fn span_is_negative(span) { return span < 0 }
+pub fn span_compare(a, b) {
+    if a < b { return -1 }
+    if a > b { return 1 }
+    return 0
+}
+
+pub fn spans_equal(a, b) { return a == b }
+
+// ISO 8601 duration: `P1DT2H`, `PT0.5S`, `-PT3S`. Zero prints as `PT0S`;
+// zero components are omitted and days are the largest unit.
+pub fn span_to_iso8601(span) {
+    if span == 0 { return "PT0S" }
+    let sign = ""
+    let rest = span
+    if span < 0 {
+        sign = "-"
+        rest = 0 - span
+    }
+    let days = floor_div(rest, 86400000)
+    let after_days = rest - days * 86400000
+    let hours = floor_div(after_days, 3600000)
+    let after_hours = after_days - hours * 3600000
+    let minutes = floor_div(after_hours, 60000)
+    let after_minutes = after_hours - minutes * 60000
+    let seconds = floor_div(after_minutes, 1000)
+    let millis = after_minutes - seconds * 1000
+
+    let out = sign + "P"
+    if days > 0 { out = out + int_to_str(days) + "D" }
+    if hours > 0 || minutes > 0 || seconds > 0 || millis > 0 {
+        out = out + "T"
+        if hours > 0 { out = out + int_to_str(hours) + "H" }
+        if minutes > 0 { out = out + int_to_str(minutes) + "M" }
+        if seconds > 0 || millis > 0 {
+            out = out + int_to_str(seconds)
+            if millis > 0 { out = out + "." + trim_trailing_zeros(pad3(millis)) }
+            out = out + "S"
+        }
+    }
+    return out
+}
+
+// Parses `[-]P[nD][T[nH][nM][n[.fff]S]]`; fractions are truncated to
+// milliseconds. `ok` is false for `""`, `"P"`, `"PT"`, `"1H"`, unknown units,
+// a fraction on a unit that takes none, and hours before `T`.
+pub fn span_parse_iso8601(text) {
+    let n = str.len(text)
+    if n == 0 { return no_int() }
+    if !ascii_only(text) { return no_int() }
+    let i = 0
+    let sign = 1
+    if str.char_at(text, 0) == "-" {
+        sign = -1
+        i = 1
+    }
+    if i >= n { return no_int() }
+    if str.char_at(text, i) != "P" { return no_int() }
+    i = i + 1
+
+    let total = 0
+    let components = 0
+    let in_time = false
+    while i < n {
+        let ch = str.char_at(text, i)
+        if ch == "T" {
+            if in_time { return no_int() }
+            in_time = true
+            i = i + 1
+        } else {
+            if !is_digit(ch) { return no_int() }
+            let start = i
+            while i < n && is_digit(str.char_at(text, i)) { i = i + 1 }
+            let value = digits_to_int(str.substring(text, start, i))
+            if value < 0 { return no_int() }
+
+            let fraction = 0
+            if i < n && str.char_at(text, i) == "." {
+                i = i + 1
+                let frac_start = i
+                while i < n && is_digit(str.char_at(text, i)) { i = i + 1 }
+                if i == frac_start { return no_int() }
+                let keep = str.substring(text, frac_start, i)
+                if str.len(keep) > 3 { keep = str.substring(keep, 0, 3) }
+                while str.len(keep) < 3 { keep = keep + "0" }
+                fraction = digits_to_int(keep)
+                if fraction < 0 { return no_int() }
+            }
+
+            if i >= n { return no_int() }
+            let unit = str.char_at(text, i)
+            i = i + 1
+            if in_time {
+                if unit == "H" {
+                    total = total + value * 3600000 + fraction
+                } else {
+                    if unit == "M" {
+                        if fraction != 0 { return no_int() }
+                        total = total + value * 60000
+                    } else {
+                        if unit == "S" {
+                            total = total + value * 1000 + fraction
+                        } else {
+                            return no_int()
+                        }
+                    }
+                }
+            } else {
+                if unit != "D" { return no_int() }
+                if fraction != 0 { return no_int() }
+                total = total + value * 86400000
+            }
+            components = components + 1
+        }
+    }
+    if components == 0 { return no_int() }
+    if sign < 0 { return ok_int(0 - total) }
+    return ok_int(total)
+}
+
+// ---------------------------------------------------------------------------
+// Date — an Int day number, 0 = 1970-01-01
+//
+// No `pub` on structs: the module parser treats `pub struct` as a top-level
+// statement, and Crush kinds are one global namespace anyway, so importers can
+// use them regardless. Struct fields must also stay on one line.
+// ---------------------------------------------------------------------------
+
+struct IsoWeek { year: Int, week: Int, day: Int }
+struct Interval { start: Int, end: Int }
+
+pub fn ms_per_second() { return 1000 }
+pub fn ms_per_minute() { return 60000 }
+pub fn ms_per_hour() { return 3600000 }
+pub fn ms_per_day() { return 86400000 }
+
+pub fn date_is_leap(y) {
+    if floor_mod(y, 400) == 0 { return true }
+    if floor_mod(y, 100) == 0 { return false }
+    return floor_mod(y, 4) == 0
+}
+
+// 0 for a month outside 1..12.
+pub fn date_days_in_month(y, m) {
+    if m < 1 || m > 12 { return 0 }
+    if m == 2 {
+        if date_is_leap(y) { return 29 }
+        return 28
+    }
+    if m == 4 || m == 6 || m == 9 || m == 11 { return 30 }
+    return 31
+}
+
+// Year 1 or later, month 1..12, day in that month.
+pub fn date_valid(y, m, d) {
+    if y < 1 { return false }
+    let length = date_days_in_month(y, m)
+    if length == 0 { return false }
+    return d >= 1 && d <= length
+}
+
+// Days since 1970-01-01 (Howard Hinnant's civil algorithm). Total: it assumes
+// `date_valid(y, m, d)`, so check that first for untrusted numbers.
+pub fn date_ymd(y, m, d) {
+    let yy = y
+    if m <= 2 { yy = y - 1 }
+    let era = floor_div(yy, 400)
+    let yoe = yy - era * 400
+    let mp = m + 9
+    if m > 2 { mp = m - 3 }
+    let doy = floor_div(153 * mp + 2, 5) + d - 1
+    let doe = yoe * 365 + floor_div(yoe, 4) - floor_div(yoe, 100) + doy
+    return era * 146097 + doe - 719468
+}
+
+// The civil parts of a day number (the inverse of `date_ymd`), as
+// `{"y": Int, "m": Int, "d": Int}`.
+pub fn date_parts(days) {
+    let z = days + 719468
+    let era = floor_div(z, 146097)
+    let doe = z - era * 146097
+    let shifted = doe - floor_div(doe, 1460) + floor_div(doe, 36524) - floor_div(doe, 146096)
+    let yoe = floor_div(shifted, 365)
+    let y = yoe + era * 400
+    let doy = doe - (365 * yoe + floor_div(yoe, 4) - floor_div(yoe, 100))
+    let mp = floor_div(5 * doy + 2, 153)
+    let d = doy - floor_div(153 * mp + 2, 5) + 1
+    let m = mp + 3
+    if mp >= 10 { m = mp - 9 }
+    if m <= 2 { y = y + 1 }
+    return { "y": y, "m": m, "d": d }
+}
+
+pub fn date_year(days) {
+    return date_parts(days)["y"]
+}
+
+pub fn date_month(days) {
+    return date_parts(days)["m"]
+}
+
+pub fn date_day(days) {
+    return date_parts(days)["d"]
+}
+
+// 1 = Monday .. 7 = Sunday (ISO 8601). 1970-01-01 was a Thursday.
+pub fn date_weekday(days) {
+    return 1 + floor_mod(days + 3, 7)
+}
+
+pub fn date_iso_week(days) {
+    let weekday = date_weekday(days)
+    let thursday = days + (4 - weekday)
+    let year = date_year(thursday)
+    let jan1 = date_ymd(year, 1, 1)
+    let week = floor_div(thursday - jan1, 7) + 1
+    return IsoWeek { year: year, week: week, day: weekday }
+}
+
+// Day of the year, 1..366.
+pub fn date_ordinal(days) {
+    return days - date_ymd(date_year(days), 1, 1) + 1
+}
+
+pub fn date_ordinal_valid(y, ordinal) {
+    if y < 1 { return false }
+    if ordinal < 1 { return false }
+    if ordinal > 365 {
+        if ordinal == 366 && date_is_leap(y) { return true }
+        return false
+    }
+    return true
+}
+
+// The day number of `ordinal` in year `y`. Assumes `date_ordinal_valid`.
+pub fn date_from_ordinal(y, ordinal) {
+    return date_ymd(y, 1, 1) + ordinal - 1
+}
+
+pub fn date_add_days(days, count) {
+    return days + count
+}
+
+// Calendar months, clamping the day to the end of the target month — so
+// 2024-01-31 + 1 month is 2024-02-29, as in kaal and chrono.
+pub fn date_add_months(days, months) {
+    let total = date_year(days) * 12 + (date_month(days) - 1) + months
+    let y = floor_div(total, 12)
+    let m = floor_mod(total, 12) + 1
+    let d = min_int(date_day(days), date_days_in_month(y, m))
+    return date_ymd(y, m, d)
+}
+
+pub fn date_compare(a, b) {
+    if a < b { return -1 }
+    if a > b { return 1 }
+    return 0
+}
+
+pub fn date_equals(a, b) { return a == b }
+
+pub fn date_to_string(days) {
+    return pad4(date_year(days)) + "-" + pad2(date_month(days)) + "-" + pad2(date_day(days))
+}
+
+// Strict `YYYY-MM-DD`. `ok` is false for any other shape or an impossible day
+// such as 2023-02-29.
+pub fn date_parse(text) {
+    if str.len(text) != 10 { return no_int() }
+    if !ascii_only(text) { return no_int() }
+    if str.char_at(text, 4) != "-" || str.char_at(text, 7) != "-" { return no_int() }
+    let y = read_fixed(text, 0, 4)
+    let m = read_fixed(text, 5, 2)
+    let d = read_fixed(text, 8, 2)
+    if y < 0 || m < 0 || d < 0 { return no_int() }
+    if !date_valid(y, m, d) { return no_int() }
+    return ok_int(date_ymd(y, m, d))
+}
+
+// The UTC date of an instant.
+pub fn date_of_instant(instant) {
+    return floor_div(instant, 86400000)
+}
+
+// ---------------------------------------------------------------------------
+// Instant — an Int, epoch milliseconds UTC
+// ---------------------------------------------------------------------------
+
+fn time_of_day(instant) {
+    return instant - floor_div(instant, 86400000) * 86400000
+}
+
+// Hour, minute, second and millisecond must be in range for the date to be
+// representable; 60 seconds (a leap second) is rejected, as RFC 3339 input is
+// by kaal.
+pub fn ts_civil_valid(y, m, d, hh, mm, ss, ms) {
+    if !date_valid(y, m, d) { return false }
+    if hh < 0 || hh > 23 { return false }
+    if mm < 0 || mm > 59 { return false }
+    if ss < 0 || ss > 59 { return false }
+    if ms < 0 || ms > 999 { return false }
+    return true
+}
+
+// Assumes `ts_civil_valid(y, m, d, hh, mm, ss, ms)`.
+pub fn ts_from_civil(y, m, d, hh, mm, ss, ms) {
+    let seconds = (hh * 60 + mm) * 60 + ss
+    return date_ymd(y, m, d) * 86400000 + seconds * 1000 + ms
+}
+
+pub fn ts_year(instant) { return date_year(date_of_instant(instant)) }
+pub fn ts_month(instant) { return date_month(date_of_instant(instant)) }
+pub fn ts_day(instant) { return date_day(date_of_instant(instant)) }
+pub fn ts_weekday(instant) { return date_weekday(date_of_instant(instant)) }
+pub fn ts_hour(instant) { return floor_div(time_of_day(instant), 3600000) }
+pub fn ts_minute(instant) { return floor_mod(floor_div(time_of_day(instant), 60000), 60) }
+pub fn ts_second(instant) { return floor_mod(floor_div(time_of_day(instant), 1000), 60) }
+pub fn ts_millisecond(instant) { return floor_mod(time_of_day(instant), 1000) }
+
+// `HH:MM:SS` in UTC.
+fn clock_text(instant) {
+    let hh = pad2(ts_hour(instant))
+    let mm = pad2(ts_minute(instant))
+    let ss = pad2(ts_second(instant))
+    return hh + ":" + mm + ":" + ss
+}
+
+// `YYYY-MM-DD HH:MM:SS`, plus `.mmm` when the instant carries milliseconds.
+pub fn ts_to_string(instant) {
+    let date = date_to_string(date_of_instant(instant))
+    let out = date + " " + clock_text(instant)
+    if ts_millisecond(instant) > 0 { out = out + "." + pad3(ts_millisecond(instant)) }
+    return out
+}
+
+// RFC 3339 in UTC with a `Z` suffix and 0 or 3 fraction digits.
+pub fn ts_to_rfc3339(instant) {
+    let date = date_to_string(date_of_instant(instant))
+    let out = date + "T" + clock_text(instant)
+    if ts_millisecond(instant) > 0 { out = out + "." + pad3(ts_millisecond(instant)) }
+    return out + "Z"
+}
+
+// `YYYY-MM-DDTHH:MM:SS[.fff...](Z|+HH:MM|-HH:MM)`, `T`/`Z` in either case.
+// Fractions are truncated to milliseconds. `ok` is false when malformed or a
+// field is out of range, including 2023-02-29.
+pub fn ts_parse_rfc3339(text) {
+    let n = str.len(text)
+    if n < 20 { return no_int() }
+    if !ascii_only(text) { return no_int() }
+    if str.char_at(text, 4) != "-" || str.char_at(text, 7) != "-" { return no_int() }
+    let separator = str.char_at(text, 10)
+    if separator != "T" && separator != "t" { return no_int() }
+    if str.char_at(text, 13) != ":" || str.char_at(text, 16) != ":" { return no_int() }
+
+    let y = read_fixed(text, 0, 4)
+    let m = read_fixed(text, 5, 2)
+    let d = read_fixed(text, 8, 2)
+    let hh = read_fixed(text, 11, 2)
+    let mm = read_fixed(text, 14, 2)
+    let ss = read_fixed(text, 17, 2)
+    if y < 0 || m < 0 || d < 0 { return no_int() }
+    if hh < 0 || mm < 0 || ss < 0 { return no_int() }
+
+    let i = 19
+    let millis = 0
+    if str.char_at(text, i) == "." {
+        i = i + 1
+        let start = i
+        while i < n && is_digit(str.char_at(text, i)) { i = i + 1 }
+        if i == start { return no_int() }
+        let keep = str.substring(text, start, i)
+        if str.len(keep) > 3 { keep = str.substring(keep, 0, 3) }
+        while str.len(keep) < 3 { keep = keep + "0" }
+        millis = digits_to_int(keep)
+        if millis < 0 { return no_int() }
+    }
+    if i >= n { return no_int() }
+
+    let offset_ms = 0
+    let zone = str.char_at(text, i)
+    if zone == "Z" || zone == "z" {
+        i = i + 1
+    } else {
+        if zone != "+" && zone != "-" { return no_int() }
+        if str.len(text) < i + 6 { return no_int() }
+        if str.char_at(text, i + 3) != ":" { return no_int() }
+        let offset_hours = read_fixed(text, i + 1, 2)
+        let offset_minutes = read_fixed(text, i + 4, 2)
+        if offset_hours < 0 || offset_minutes < 0 { return no_int() }
+        if offset_hours > 23 || offset_minutes > 59 { return no_int() }
+        offset_ms = offset_hours * 3600000 + offset_minutes * 60000
+        if zone == "-" { offset_ms = 0 - offset_ms }
+        i = i + 6
+    }
+    if i != n { return no_int() }
+
+    if !ts_civil_valid(y, m, d, hh, mm, ss, millis) { return no_int() }
+    return ok_int(ts_from_civil(y, m, d, hh, mm, ss, millis) - offset_ms)
+}
+
+// Add elapsed time, keeping the time of day.
+pub fn ts_add_days(instant, count) {
+    return instant + count * 86400000
+}
+
+// Add calendar months, clamping the day and keeping the time of day.
+pub fn ts_add_months(instant, months) {
+    return date_add_months(date_of_instant(instant), months) * 86400000 + time_of_day(instant)
+}
+
+// Largest multiple of `unit` at or before the instant (kaal's duration_trunc).
+// A non-positive unit is a no-op.
+pub fn ts_trunc(instant, unit) {
+    if unit <= 0 { return instant }
+    return floor_div(instant, unit) * unit
+}
+
+// Nearest multiple of `unit`, halves away from zero (kaal's duration_round).
+// A non-positive unit is a no-op.
+pub fn ts_round(instant, unit) {
+    if unit <= 0 { return instant }
+    let q = floor_div(instant, unit)
+    let rest = instant - q * unit
+    if rest * 2 > unit { return (q + 1) * unit }
+    if rest * 2 == unit && instant > 0 { return (q + 1) * unit }
+    return q * unit
+}
+
+// ---------------------------------------------------------------------------
+// Interval — a half-open range of instants, start..end
+// ---------------------------------------------------------------------------
+
+// An inverted pair is normalised by swapping, so a range is always start <=
+// end. An empty interval (start == end) contains nothing.
+pub fn interval_new(start, end) {
+    if end < start { return Interval { start: end, end: start } }
+    return Interval { start: start, end: end }
+}
+
+pub fn interval_empty(at) {
+    return Interval { start: at, end: at }
+}
+
+// A negative span is normalised the same way as `interval_new`.
+pub fn interval_from_start(start, span) {
+    return interval_new(start, start + span)
+}
+
+pub fn interval_start(interval) { return interval.start }
+pub fn interval_end(interval) { return interval.end }
+pub fn interval_duration(interval) { return interval.end - interval.start }
+pub fn interval_is_empty(interval) { return interval.end == interval.start }
+
+// Start inclusive, end exclusive.
+pub fn interval_contains(interval, instant) {
+    return instant >= interval.start && instant < interval.end
+}
+
+pub fn interval_contains_interval(outer, inner) {
+    return inner.start >= outer.start && inner.end <= outer.end
+}
+
+// Touching intervals do not intersect: [0,10) and [10,20) are disjoint.
+pub fn interval_intersects(a, b) {
+    return a.start < b.end && b.start < a.end
+}
+
+// Overlapping or touching intervals only — the test a timeline uses to decide
+// whether two segments can become one.
+pub fn interval_touches_or_overlaps(a, b) {
+    return a.start <= b.end && b.start <= a.end
+}
+
+// The overlap, or an empty interval at the later start when they are disjoint.
+pub fn interval_intersection(a, b) {
+    let start = max_int(a.start, b.start)
+    let end = min_int(a.end, b.end)
+    if end < start { return Interval { start: start, end: start } }
+    return Interval { start: start, end: end }
+}
+
+// Smallest interval covering both, gaps included.
+pub fn interval_hull(a, b) {
+    return Interval { start: min_int(a.start, b.start), end: max_int(a.end, b.end) }
+}
+
+pub fn interval_shift(interval, span) {
+    return Interval { start: interval.start + span, end: interval.end + span }
+}
+
+pub fn interval_equals(a, b) {
+    return a.start == b.start && a.end == b.end
+}
+
+// Consecutive pieces of at most `size` (kaal's chunks). [] when size <= 0.
+pub fn interval_chunks(interval, size) {
+    let out = []
+    if size <= 0 { return out }
+    let cursor = interval.start
+    while cursor < interval.end {
+        let end = min_int(cursor + size, interval.end)
+        out = out + [Interval { start: cursor, end: end }]
+        cursor = end
+    }
+    return out
+}
+
+pub fn interval_to_string(interval) {
+    return ts_to_rfc3339(interval.start) + "/" + ts_to_rfc3339(interval.end)
+}
+
+// ---------------------------------------------------------------------------
+// Timeline — a canonical array of intervals: sorted, disjoint, merged
+//
+// A timeline is a plain array, so `timeline_new()` is `[]` and every operation
+// returns a new array. Empty intervals are dropped on the way in, matching
+// kaal's Timeline, which stores only non-empty segments.
+// ---------------------------------------------------------------------------
+
+pub fn timeline_new() { return [] }
+
+// Insert one interval, merging every segment it overlaps or touches.
+pub fn timeline_insert(timeline, interval) {
+    if interval_is_empty(interval) { return timeline }
+    let out = []
+    let current = interval
+    let placed = false
+    let i = 0
+    while i < len(timeline) {
+        let segment = timeline[i]
+        if interval_touches_or_overlaps(segment, current) {
+            current = interval_hull(segment, current)
+        } else {
+            if !placed && current.end < segment.start {
+                out = out + [current]
+                placed = true
+            }
+            out = out + [segment]
+        }
+        i = i + 1
+    }
+    if !placed { out = out + [current] }
+    return out
+}
+
+// A one-segment timeline, so `timeline_from(iv)` reads better than
+// `timeline_insert([], iv)`.
+pub fn timeline_from(interval) {
+    return timeline_insert([], interval)
+}
+
+// Remove every instant covered by `hole`, splitting segments as needed.
+pub fn timeline_remove(timeline, hole) {
+    if interval_is_empty(hole) { return timeline }
+    let out = []
+    let i = 0
+    while i < len(timeline) {
+        let segment = timeline[i]
+        if !interval_intersects(segment, hole) {
+            out = out + [segment]
+        } else {
+            if segment.start < hole.start {
+                out = out + [Interval { start: segment.start, end: hole.start }]
+            }
+            if segment.end > hole.end {
+                out = out + [Interval { start: hole.end, end: segment.end }]
+            }
+        }
+        i = i + 1
+    }
+    return out
+}
+
+pub fn timeline_contains(timeline, instant) {
+    let i = 0
+    while i < len(timeline) {
+        if interval_contains(timeline[i], instant) { return true }
+        i = i + 1
+    }
+    return false
+}
+
+pub fn timeline_covers(timeline, interval) {
+    let i = 0
+    while i < len(timeline) {
+        if interval_contains_interval(timeline[i], interval) { return true }
+        i = i + 1
+    }
+    return false
+}
+
+pub fn timeline_duration(timeline) {
+    let total = 0
+    let i = 0
+    while i < len(timeline) {
+        total = total + interval_duration(timeline[i])
+        i = i + 1
+    }
+    return total
+}
+
+pub fn timeline_segment_count(timeline) {
+    return len(timeline)
+}
+
+// Interior gaps only, between sorted neighbours.
+pub fn timeline_gaps(timeline) {
+    let out = []
+    let i = 1
+    while i < len(timeline) {
+        let previous_end = timeline[i - 1].end
+        let next_start = timeline[i].start
+        if next_start > previous_end {
+            out = out + [Interval { start: previous_end, end: next_start }]
+        }
+        i = i + 1
+    }
+    return out
+}
+
+// The smallest interval covering the whole timeline; empty (at the epoch) when
+// the timeline is empty.
+pub fn timeline_bounding(timeline) {
+    if len(timeline) == 0 { return interval_empty(0) }
+    return Interval { start: timeline[0].start, end: timeline[len(timeline) - 1].end }
+}
+
+pub fn timeline_union(a, b) {
+    let out = a
+    let i = 0
+    while i < len(b) {
+        out = timeline_insert(out, b[i])
+        i = i + 1
+    }
+    return out
+}
+
+pub fn timeline_intersection(a, b) {
+    let out = []
+    let i = 0
+    while i < len(a) {
+        let j = 0
+        while j < len(b) {
+            let overlap = interval_intersection(a[i], b[j])
+            if !interval_is_empty(overlap) { out = timeline_insert(out, overlap) }
+            j = j + 1
+        }
+        i = i + 1
+    }
+    return out
+}
+
+pub fn timeline_difference(a, b) {
+    let out = a
+    let i = 0
+    while i < len(b) {
+        out = timeline_remove(out, b[i])
+        i = i + 1
+    }
+    return out
+}
+
+// True when the array is sorted, non-empty and merged — the invariant every
+// operation above maintains.
+pub fn timeline_is_canonical(timeline) {
+    let i = 0
+    while i < len(timeline) {
+        if interval_is_empty(timeline[i]) { return false }
+        if i > 0 && timeline[i - 1].end >= timeline[i].start { return false }
+        i = i + 1
+    }
+    return true
+}
+
+pub fn timeline_to_string(timeline) {
+    let out = "["
+    let i = 0
+    while i < len(timeline) {
+        if i > 0 { out = out + ", " }
+        out = out + interval_to_string(timeline[i])
+        i = i + 1
+    }
+    return out + "]"
+}
+
+// ---------------------------------------------------------------------------
+// Schedule — a recurrence, as a map
+//
+//   {"kind": "every",    "span": <ms>}
+//   {"kind": "months",   "months": <count>}
+//   {"kind": "weekdays", "days": [1..7, ...]}   (ISO: 1 = Monday)
+//
+// A constructor that is given a cadence it cannot honour returns
+// `{"kind": "invalid"}`, which `schedule_is_valid` reports and which yields
+// no occurrences. Occurrences include the anchor and follow kaal: a fixed
+// span steps by elapsed time, whole months keep the anchor's day (clamped) and
+// time of day, and weekdays keep the anchor's time of day on the chosen days.
+// Reading a schedule in a time zone is the one thing this module does not do:
+// that is DST-aware and needs the zone data the Rust crate reads.
+// ---------------------------------------------------------------------------
+
+fn invalid_schedule() {
+    return { "kind": "invalid" }
+}
+
+pub fn schedule_every(span) {
+    if span <= 0 { return invalid_schedule() }
+    return { "kind": "every", "span": span }
+}
+
+pub fn schedule_months(count) {
+    if count <= 0 { return invalid_schedule() }
+    return { "kind": "months", "months": count }
+}
+
+// `days` holds ISO weekdays (1..7); duplicates are harmless.
+pub fn schedule_weekdays(days) {
+    if len(days) == 0 { return invalid_schedule() }
+    let i = 0
+    while i < len(days) {
+        if days[i] < 1 || days[i] > 7 { return invalid_schedule() }
+        i = i + 1
+    }
+    return { "kind": "weekdays", "days": days }
+}
+
+pub fn schedule_is_valid(schedule) {
+    let kind = schedule["kind"]
+    if kind == "every" { return schedule["span"] > 0 }
+    if kind == "months" { return schedule["months"] > 0 }
+    if kind == "weekdays" {
+        let days = schedule["days"]
+        if len(days) == 0 { return false }
+        let i = 0
+        while i < len(days) {
+            if days[i] < 1 || days[i] > 7 { return false }
+            i = i + 1
+        }
+        return true
+    }
+    return false
+}
+
+// Occurrences from `anchor` (inclusive) while `< end` when end is not null,
+// capped at `limit` (which must be positive). `end` is exclusive.
+pub fn schedule_occurrences(schedule, anchor, end, limit) {
+    let out = []
+    if limit <= 0 { return out }
+    if !schedule_is_valid(schedule) { return out }
+    let kind = schedule["kind"]
+
+    if kind == "every" {
+        let step = schedule["span"]
+        let cursor = anchor
+        while len(out) < limit {
+            if end != null && cursor >= end { return out }
+            out = out + [cursor]
+            cursor = cursor + step
+        }
+        return out
+    }
+
+    if kind == "months" {
+        let count = schedule["months"]
+        let step = 0
+        let cursor = anchor
+        while len(out) < limit {
+            if end != null && cursor >= end { return out }
+            out = out + [cursor]
+            step = step + 1
+            cursor = ts_add_months(anchor, count * step)
+        }
+        return out
+    }
+
+    // weekdays
+    let days = schedule["days"]
+    let clock = time_of_day(anchor)
+    let day = date_of_instant(anchor)
+    let produced = 0
+    // Each occurrence is at most 7 days after the previous one, so this many
+    // day-steps reaches `limit` occurrences without scanning empty years.
+    let budget = limit * 7 + 14
+    let steps = 0
+    while produced < limit && steps < budget {
+        if contains_int(days, date_weekday(day)) {
+            let instant = day * 86400000 + clock
+            if instant >= anchor {
+                if end != null && instant >= end { return out }
+                out = out + [instant]
+                produced = produced + 1
+            }
+        }
+        day = day + 1
+        steps = steps + 1
+    }
+    return out
+}
+
+// First occurrence strictly after `after`. `ok` is false for an invalid
+// schedule, or when no monthly occurrence turns up within 1200 months.
+pub fn schedule_next(schedule, anchor, after) {
+    if !schedule_is_valid(schedule) { return no_int() }
+    let kind = schedule["kind"]
+
+    if kind == "every" {
+        let step = schedule["span"]
+        if after < anchor { return ok_int(anchor) }
+        let jumps = floor_div(after - anchor, step) + 1
+        return ok_int(anchor + jumps * step)
+    }
+
+    if kind == "months" {
+        let count = schedule["months"]
+        let step = 0
+        while step < 1200 {
+            let candidate = ts_add_months(anchor, count * step)
+            if candidate > after { return ok_int(candidate) }
+            step = step + 1
+        }
+        return no_int()
+    }
+
+    // weekdays: start on the later of the anchor day and the day of `after`,
+    // then look at most seven days ahead.
+    let days = schedule["days"]
+    let clock = time_of_day(anchor)
+    let start = date_of_instant(after)
+    if start < date_of_instant(anchor) { start = date_of_instant(anchor) }
+    let offset = 0
+    while offset < 8 {
+        let day = start + offset
+        if contains_int(days, date_weekday(day)) {
+            let instant = day * 86400000 + clock
+            if instant > after && instant >= anchor { return ok_int(instant) }
+        }
+        offset = offset + 1
+    }
+    return no_int()
+}
+
+// Occurrences as fixed-length slots, clipped to `end` and merged where they
+// overlap (kaal's Schedule::timeline). A non-positive slot yields [].
+pub fn schedule_timeline(schedule, anchor, end, limit, slot) {
+    let out = []
+    if slot <= 0 { return out }
+    let occurrences = schedule_occurrences(schedule, anchor, end, limit)
+    let i = 0
+    while i < len(occurrences) {
+        let start = occurrences[i]
+        let stop = start + slot
+        let clipped = stop
+        if end != null && stop > end { clipped = end }
+        out = timeline_insert(out, interval_new(start, clipped))
+        i = i + 1
+    }
+    return out
+}

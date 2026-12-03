@@ -1,0 +1,29 @@
+// Assertions on top of crush-test, in the label-first order the test bodies
+// use. A failure throws; suite_run reports it and exits 1.
+
+import crush_test { assert_eq, assert_true, assert_false }
+
+pub fn check_int(label, got, want) {
+    return assert_eq(got, want, label)
+}
+
+pub fn check_str(label, got, want) {
+    return assert_eq(got, want, label)
+}
+
+pub fn check_bool(label, got) {
+    return assert_true(got, label)
+}
+
+pub fn check_false(label, got) {
+    return assert_false(got, label)
+}
+
+pub fn check_ok(label, outcome, want) {
+    assert_true(outcome.ok, label + ": expected ok")
+    return assert_eq(outcome.value, want, label)
+}
+
+pub fn check_err(label, outcome) {
+    return assert_false(outcome.ok, label + ": expected an error")
+}

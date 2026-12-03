@@ -1,0 +1,112 @@
+// Tests for the Date half of kaal.crush. A Date is its Int day number,
+// 0 = 1970-01-01.
+
+import kaal { date_ymd, date_parts, date_year, date_month, date_day, date_valid, date_weekday }
+import kaal { date_iso_week, date_add_days, date_add_months, date_is_leap, date_days_in_month }
+import kaal { date_ordinal, date_ordinal_valid, date_from_ordinal, date_to_string, date_parse }
+import kaal { date_compare, date_equals }
+import lib.support { check_int, check_str, check_bool, check_false, check_ok, check_err }
+import crush_test { suite_new, suite_test, suite_run }
+
+fn clamp(y, mo, d, months) {
+    return date_to_string(date_add_months(date_ymd(y, mo, d), months))
+}
+
+fn main() {
+    let s = suite_new("kaal.date", "tests/test_date.crush")
+    suite_test(s, "date", || {
+        check_int("epoch", date_ymd(1970, 1, 1), 0)
+        check_int("leap day", date_ymd(2024, 2, 29), 19782)
+        check_int("day before epoch", date_ymd(1969, 12, 31), -1)
+
+        let leap = 19782
+        check_int("leap y", date_year(leap), 2024)
+        check_int("leap m", date_month(leap), 2)
+        check_int("leap d", date_day(leap), 29)
+
+        check_str("epoch text", date_to_string(0), "1970-01-01")
+        check_str("negative day", date_to_string(-1), "1969-12-31")
+
+        let parts = date_parts(19782)
+        check_int("parts y", parts["y"], 2024)
+        check_int("parts m", parts["m"], 2)
+        check_int("parts d", parts["d"], 29)
+
+        // Round trip a wide window of days.
+        let days = -1000
+        while days <= 1000 {
+            let rebuilt = date_ymd(date_year(days), date_month(days), date_day(days))
+            check_int("round trip", rebuilt, days)
+            days = days + 7
+        }
+
+        check_int("thursday", date_weekday(0), 4)
+        check_int("tuesday", date_weekday(date_ymd(2023, 11, 14)), 2)
+        check_int("sunday", date_weekday(date_ymd(2024, 12, 29)), 7)
+
+        let week = date_iso_week(date_ymd(2023, 11, 14))
+        check_int("iso y", week.year, 2023)
+        check_int("iso w", week.week, 46)
+        check_int("iso d", week.day, 2)
+
+        let edge = date_iso_week(date_ymd(2021, 1, 1))
+        check_int("iso edge y", edge.year, 2020)
+        check_int("iso edge w", edge.week, 53)
+        check_int("iso edge d", edge.day, 5)
+
+        let newyear = date_iso_week(date_ymd(2024, 12, 30))
+        check_int("iso newyear y", newyear.year, 2025)
+        check_int("iso newyear w", newyear.week, 1)
+        check_int("iso newyear d", newyear.day, 1)
+
+        check_str("add day", date_to_string(date_add_days(date_ymd(2024, 2, 28), 1)), "2024-02-29")
+        check_str("sub day", date_to_string(date_add_days(date_ymd(2023, 3, 1), -1)), "2023-02-28")
+
+        // Month arithmetic clamps the day to the target month.
+        check_str("clamp 2024", clamp(2024, 1, 31, 1), "2024-02-29")
+        check_str("clamp 2023", clamp(2023, 1, 31, 1), "2023-02-28")
+        check_str("backwards", clamp(2024, 3, 31, -1), "2024-02-29")
+        check_str("year roll", clamp(2024, 11, 30, 3), "2025-02-28")
+        check_str("twelve", clamp(2024, 2, 29, 12), "2025-02-28")
+        let year_back = date_add_months(date_ymd(2024, 2, 29), -12)
+        check_str("back a year", date_to_string(year_back), "2023-02-28")
+
+        check_bool("2000 leap", date_is_leap(2000))
+        check_false("1900 leap", date_is_leap(1900))
+        check_bool("2024 leap", date_is_leap(2024))
+        check_false("2023 leap", date_is_leap(2023))
+
+        check_int("feb 2024", date_days_in_month(2024, 2), 29)
+        check_int("feb 2023", date_days_in_month(2023, 2), 28)
+        check_int("april", date_days_in_month(2024, 4), 30)
+        check_int("month 13", date_days_in_month(2024, 13), 0)
+
+        check_int("ordinal", date_ordinal(date_ymd(2024, 2, 29)), 60)
+        check_int("ordinal end", date_ordinal(date_ymd(2024, 12, 31)), 366)
+        check_bool("ordinal valid", date_ordinal_valid(2024, 366))
+        check_false("ordinal 366 common year", date_ordinal_valid(2023, 366))
+        check_false("ordinal 0", date_ordinal_valid(2024, 0))
+        check_str("from ordinal", date_to_string(date_from_ordinal(2024, 60)), "2024-02-29")
+        check_str("from ordinal 1", date_to_string(date_from_ordinal(2023, 1)), "2023-01-01")
+
+        check_bool("valid date", date_valid(2024, 2, 29))
+        check_false("invalid day", date_valid(2023, 2, 29))
+        check_false("invalid month", date_valid(2024, 13, 1))
+        check_false("invalid year", date_valid(0, 1, 1))
+
+        check_ok("parse", date_parse("2024-02-29"), date_ymd(2024, 2, 29))
+        check_ok("parse epoch", date_parse("1970-01-01"), 0)
+        check_err("parse bad day", date_parse("2023-02-29"))
+        check_err("parse short", date_parse("2023-2-9"))
+        check_err("parse text", date_parse("not a date"))
+        check_err("parse trailing", date_parse("2024-02-29 "))
+        check_err("parse non-ascii", date_parse("2026-12-é"))
+        check_err("parse non-ascii month", date_parse("2026-é2-03"))
+
+        check_int("compare lt", date_compare(date_ymd(2024, 1, 31), date_ymd(2024, 2, 1)), -1)
+        check_int("compare eq", date_compare(date_ymd(2024, 1, 1), date_ymd(2024, 1, 1)), 0)
+        check_int("compare gt", date_compare(date_ymd(2024, 3, 1), date_ymd(2024, 2, 1)), 1)
+        check_bool("equals", date_equals(date_ymd(2024, 1, 1), date_ymd(2024, 1, 1)))
+    })
+    suite_run(s, "text", "")
+}

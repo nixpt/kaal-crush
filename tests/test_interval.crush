@@ -1,0 +1,86 @@
+// Tests for half-open intervals in kaal.crush. An Interval is always a real
+// value: inverted input is normalised and an empty result means "nothing".
+
+import kaal { interval_new, interval_empty, interval_from_start, interval_duration }
+import kaal { interval_is_empty, interval_contains, interval_contains_interval }
+import kaal { interval_intersects, interval_touches_or_overlaps, interval_intersection }
+import kaal { interval_hull, interval_shift, interval_equals, interval_chunks }
+import kaal { interval_to_string, span_seconds }
+import lib.support { check_int, check_str, check_bool, check_false }
+import crush_test { suite_new, suite_test, suite_run }
+
+fn main() {
+    let s = suite_new("kaal.interval", "tests/test_interval.crush")
+    suite_test(s, "interval", || {
+        let day = interval_new(0, 1000)
+        check_int("duration", interval_duration(day), 1000)
+        check_false("not empty", interval_is_empty(day))
+        check_bool("contains start", interval_contains(day, 0))
+        check_bool("contains middle", interval_contains(day, 500))
+        check_false("end is exclusive", interval_contains(day, 1000))
+        check_false("before", interval_contains(day, -1))
+
+        let empty = interval_new(5, 5)
+        check_bool("empty", interval_is_empty(empty))
+        check_int("empty duration", interval_duration(empty), 0)
+        check_false("empty contains", interval_contains(empty, 5))
+
+        // Inverted input is normalised, never rejected.
+        let swapped = interval_new(1000, 0)
+        check_int("swapped start", swapped.start, 0)
+        check_int("swapped end", swapped.end, 1000)
+        let backwards = interval_from_start(100, -1)
+        check_int("backwards start", backwards.start, 99)
+        check_int("backwards end", backwards.end, 100)
+        check_int("empty at", interval_duration(interval_empty(42)), 0)
+
+        let piece = interval_from_start(100, span_seconds(2))
+        check_int("from start", piece.start, 100)
+        check_int("from start end", piece.end, 2100)
+
+        let later = interval_new(500, 1500)
+        let overlap = interval_intersection(day, later)
+        check_int("intersection start", overlap.start, 500)
+        check_int("intersection end", overlap.end, 1000)
+
+        // Disjoint intervals intersect in nothing: an empty interval.
+        let touching = interval_new(1000, 2000)
+        check_false("touching disjoint", interval_intersects(day, touching))
+        check_bool("touching merges", interval_touches_or_overlaps(day, touching))
+        let nothing = interval_intersection(day, interval_new(2000, 3000))
+        check_bool("no overlap is empty", interval_is_empty(nothing))
+        check_int("no overlap at", nothing.start, 2000)
+
+        let gapped = interval_new(1001, 2000)
+        check_false("gap blocks merge", interval_touches_or_overlaps(day, gapped))
+
+        let hull = interval_hull(day, gapped)
+        check_int("hull start", hull.start, 0)
+        check_int("hull end", hull.end, 2000)
+
+        let shifted = interval_shift(day, 500)
+        check_int("shift start", shifted.start, 500)
+        check_int("shift end", shifted.end, 1500)
+
+        check_bool("contains itself", interval_contains_interval(day, day))
+        check_false("contains wider", interval_contains_interval(day, interval_new(0, 1001)))
+        check_bool("equals copy", interval_equals(day, interval_new(0, 1000)))
+        check_false("not equals", interval_equals(day, interval_new(0, 999)))
+
+        let pieces = interval_chunks(day, 300)
+        check_int("chunk count", len(pieces), 4)
+        check_int("chunk 0 end", pieces[0].end, 300)
+        check_int("chunk 3 start", pieces[3].start, 900)
+        check_int("chunk 3 end", pieces[3].end, 1000)
+        check_int("chunks of empty", len(interval_chunks(empty, 10)), 0)
+        check_int("chunks of non positive", len(interval_chunks(day, 0)), 0)
+
+        let day_text = interval_to_string(day)
+        check_str("to string", day_text, "1970-01-01T00:00:00Z/1970-01-01T00:00:01Z")
+        let pre_epoch = interval_to_string(interval_new(-1000, 0))
+        check_str("pre epoch", pre_epoch, "1969-12-31T23:59:59Z/1970-01-01T00:00:00Z")
+        let empty_text = interval_to_string(interval_empty(0))
+        check_str("empty text", empty_text, "1970-01-01T00:00:00Z/1970-01-01T00:00:00Z")
+    })
+    suite_run(s, "text", "")
+}

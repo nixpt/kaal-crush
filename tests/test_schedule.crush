@@ -1,0 +1,119 @@
+// Tests for schedules in kaal.crush. Occurrences include the anchor.
+
+import kaal { schedule_every, schedule_months, schedule_weekdays, schedule_is_valid }
+import kaal { schedule_occurrences, schedule_next, schedule_timeline, span_hours, span_minutes }
+import kaal { span_days, ts_from_civil, timeline_duration, timeline_segment_count }
+import lib.support { check_int, check_str, check_bool, check_false, check_ok, check_err }
+import crush_test { suite_new, suite_test, suite_run }
+
+fn at(y, m, d, hh, mm) {
+    return ts_from_civil(y, m, d, hh, mm, 0, 0)
+}
+
+fn main() {
+    let s = suite_new("kaal.schedule", "tests/test_schedule.crush")
+    suite_test(s, "schedule", || {
+        // Every hour from the epoch.
+        let hourly = schedule_every(span_hours(1))
+        check_bool("hourly valid", schedule_is_valid(hourly))
+        let slots = schedule_occurrences(hourly, 0, null, 3)
+        check_int("hourly count", len(slots), 3)
+        check_int("hourly 0", slots[0], 0)
+        check_int("hourly 1", slots[1], 3600000)
+        check_int("hourly 2", slots[2], 7200000)
+
+        // The end bound is exclusive.
+        let bounded = schedule_occurrences(hourly, 0, 7200000, 10)
+        check_int("bounded count", len(bounded), 2)
+        check_int("bounded last", bounded[1], 3600000)
+
+        let anchored = schedule_occurrences(hourly, 500, null, 2)
+        check_int("anchored first", anchored[0], 500)
+        check_int("anchored second", anchored[1], 3600500)
+
+        // Whole months keep the anchor day, clamped to the month's length.
+        let monthly = schedule_months(1)
+        let jan31 = at(2024, 1, 31, 0, 0)
+        let months = schedule_occurrences(monthly, jan31, null, 3)
+        check_int("jan", months[0], at(2024, 1, 31, 0, 0))
+        check_int("feb clamp", months[1], at(2024, 2, 29, 0, 0))
+        check_int("mar back", months[2], at(2024, 3, 31, 0, 0))
+
+        // The time of day is kept, and the clamp is recomputed from the anchor.
+        let nov30 = at(2024, 11, 30, 9, 30)
+        let quarterly = schedule_occurrences(schedule_months(3), nov30, null, 2)
+        check_int("quarterly first", quarterly[0], at(2024, 11, 30, 9, 30))
+        check_int("quarterly next", quarterly[1], at(2025, 2, 28, 9, 30))
+
+        // Monday-only, weekly, keeping the anchor's clock time.
+        let mondays = schedule_weekdays([1])
+        let jan1 = at(2024, 1, 1, 9, 30)
+        let weekly = schedule_occurrences(mondays, jan1, null, 3)
+        check_int("week 1", weekly[0], at(2024, 1, 1, 9, 30))
+        check_int("week 2", weekly[1], at(2024, 1, 8, 9, 30))
+        check_int("week 3", weekly[2], at(2024, 1, 15, 9, 30))
+
+        // Weekends: the anchor day is included when its weekday is in the list.
+        let saturday = at(2024, 1, 6, 12, 0)
+        let saturdays = schedule_occurrences(schedule_weekdays([6, 7]), saturday, null, 2)
+        check_int("saturday", saturdays[0], at(2024, 1, 6, 12, 0))
+        check_int("sunday", saturdays[1], at(2024, 1, 7, 12, 0))
+
+        // A mid-week anchor waits for the next matching day.
+        let tuesday = at(2024, 1, 2, 9, 30)
+        let next_monday = schedule_occurrences(mondays, tuesday, null, 1)
+        check_int("waits for monday", next_monday[0], at(2024, 1, 8, 9, 30))
+
+        // An end bound also limits a weekday walk.
+        let bounded_mondays = schedule_occurrences(mondays, jan1, at(2024, 1, 15, 0, 0), 10)
+        check_int("bounded mondays", len(bounded_mondays), 2)
+
+        // next() is strictly after.
+        check_ok("next after 0", schedule_next(hourly, 0, 0), 3600000)
+        check_ok("next after hour", schedule_next(hourly, 0, 3600000), 7200000)
+        check_ok("next monday", schedule_next(mondays, tuesday, tuesday), at(2024, 1, 8, 9, 30))
+        let from_jan31 = at(2024, 1, 31, 0, 0)
+        let to_feb1 = at(2024, 2, 1, 0, 0)
+        let next_month = schedule_next(schedule_months(1), from_jan31, to_feb1)
+        check_ok("next monthly", next_month, at(2024, 2, 29, 0, 0))
+
+        // Occurrences become fixed-length slots, clipped to the end.
+        let slots_timeline = schedule_timeline(hourly, 0, 7200000, 10, span_minutes(30))
+        check_int("slot count", timeline_segment_count(slots_timeline), 2)
+        check_int("slot duration", timeline_duration(slots_timeline), 3600000)
+        check_int("slot 0 start", slots_timeline[0].start, 0)
+        check_int("slot 0 end", slots_timeline[0].end, 1800000)
+        check_int("slot 1 start", slots_timeline[1].start, 3600000)
+
+        // Overlapping slots merge, as kaal's Schedule::timeline does.
+        let merged = schedule_timeline(hourly, 0, 7200000, 10, span_hours(2))
+        check_int("merged slots", timeline_segment_count(merged), 1)
+        check_int("merged duration", timeline_duration(merged), 7200000)
+
+        // Clipping at the end.
+        let clipped = schedule_timeline(hourly, 0, 1000, 10, span_hours(1))
+        check_int("clipped count", timeline_segment_count(clipped), 1)
+        check_int("clipped end", clipped[0].end, 1000)
+
+        // Invalid cadences are reported, and produce nothing.
+        check_false("zero span", schedule_is_valid(schedule_every(0)))
+        check_false("negative span", schedule_is_valid(schedule_every(-1)))
+        check_false("zero months", schedule_is_valid(schedule_months(0)))
+        check_false("no weekdays", schedule_is_valid(schedule_weekdays([])))
+        check_false("weekday 0", schedule_is_valid(schedule_weekdays([0])))
+        check_false("weekday 8", schedule_is_valid(schedule_weekdays([8])))
+        let invalid_runs = schedule_occurrences(schedule_every(0), 0, null, 5)
+        check_int("invalid occurrences", len(invalid_runs), 0)
+        check_int("invalid next", len(schedule_occurrences(schedule_weekdays([]), 0, null, 5)), 0)
+        check_int("slot zero", len(schedule_timeline(hourly, 0, null, 3, 0)), 0)
+        check_err("next on invalid", schedule_next(schedule_months(-1), 0, 0))
+
+        // A zero limit yields nothing, which keeps the loops bounded.
+        check_int("zero limit", len(schedule_occurrences(hourly, 0, null, 0)), 0)
+
+        // A daily span over a month is unaffected by calendar length.
+        let daily = schedule_occurrences(schedule_every(span_days(1)), 0, null, 3)
+        check_int("daily", daily[2], 172800000)
+    })
+    suite_run(s, "text", "")
+}

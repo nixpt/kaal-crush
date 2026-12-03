@@ -1,0 +1,96 @@
+// examples/kaal-cli — a small command line over kaal.crush, built with facet.
+//
+//   ./run.sh date 2024-02-29
+//   ./run.sh add-days 2024-02-28 1
+//   ./run.sh add-months 2024-01-31 1
+//   ./run.sh at 2023-11-14T22:13:20Z
+//   ./run.sh ts-add-days 2023-11-14T22:13:20Z 1
+//   ./run.sh ts-add-months 2023-11-14T22:13:20Z 2
+//   ./run.sh span P1DT2H
+//   ./run.sh span-format 5400000
+//   ./run.sh --help
+//
+// Namespaced import (`import kaal`) keeps the selective-import lines short;
+// facet is imported by name because these are its only two entry points.
+
+import kaal
+import facet { facet_run, facet_fail }
+
+fn weekday_name(weekday) {
+    let names = ["", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+    return names[weekday]
+}
+
+fn show_date(spec, args) {
+    let parsed = kaal.date_parse(args.date)
+    if !parsed.ok { facet_fail(spec, "date: not a YYYY-MM-DD date: " + args.date) }
+    let days = parsed.value
+    let week = kaal.date_iso_week(days)
+    io.print(kaal.date_to_string(days), " (", weekday_name(kaal.date_weekday(days)), ")")
+    io.print("day number ", days, ", ISO ", week.year, "-W", week.week, "-", week.day)
+    return 0
+}
+
+fn add_days(spec, args) {
+    let parsed = kaal.date_parse(args.date)
+    if !parsed.ok { facet_fail(spec, "add-days: not a YYYY-MM-DD date: " + args.date) }
+    io.print(kaal.date_to_string(kaal.date_add_days(parsed.value, args.days)))
+    return 0
+}
+
+fn add_months(spec, args) {
+    let parsed = kaal.date_parse(args.date)
+    if !parsed.ok { facet_fail(spec, "add-months: not a YYYY-MM-DD date: " + args.date) }
+    // The day is clamped to the target month's length.
+    io.print(kaal.date_to_string(kaal.date_add_months(parsed.value, args.months)))
+    return 0
+}
+
+fn show_instant(spec, args) {
+    let parsed = kaal.ts_parse_rfc3339(args.instant)
+    if !parsed.ok { facet_fail(spec, "at: not an RFC 3339 instant: " + args.instant) }
+    io.print(kaal.ts_to_string(parsed.value), " UTC")
+    io.print("rfc3339 ", kaal.ts_to_rfc3339(parsed.value), ", weekday ", kaal.ts_weekday(parsed.value))
+    return 0
+}
+
+fn instant_add_days(spec, args) {
+    let parsed = kaal.ts_parse_rfc3339(args.instant)
+    if !parsed.ok { facet_fail(spec, "ts-add-days: not an RFC 3339 instant: " + args.instant) }
+    io.print(kaal.ts_to_rfc3339(kaal.ts_add_days(parsed.value, args.days)))
+    return 0
+}
+
+fn instant_add_months(spec, args) {
+    let parsed = kaal.ts_parse_rfc3339(args.instant)
+    if !parsed.ok { facet_fail(spec, "ts-add-months: not an RFC 3339 instant: " + args.instant) }
+    io.print(kaal.ts_to_rfc3339(kaal.ts_add_months(parsed.value, args.months)))
+    return 0
+}
+
+fn show_span(spec, args) {
+    let parsed = kaal.span_parse_iso8601(args.duration)
+    if !parsed.ok { facet_fail(spec, "span: not an ISO 8601 duration: " + args.duration) }
+    io.print(parsed.value, " ms")
+    return 0
+}
+
+fn format_span(spec, args) {
+    io.print(kaal.span_to_iso8601(args.ms))
+    return 0
+}
+
+fn main() {
+    let date = { name: "date", help: "show a date's weekday and ISO week", positionals: [{ name: "date", required: true, help: "YYYY-MM-DD" }] }
+    let add_days_cmd = { name: "add-days", help: "add days to a date", positionals: [{ name: "date", required: true }, { name: "days", type: "int", required: true }] }
+    let add_months_cmd = { name: "add-months", help: "add calendar months, clamping the day", positionals: [{ name: "date", required: true }, { name: "months", type: "int", required: true }] }
+    let at = { name: "at", help: "show an instant's UTC fields", positionals: [{ name: "instant", required: true, help: "RFC 3339" }] }
+    let ts_add_days_cmd = { name: "ts-add-days", help: "add elapsed days to an instant", positionals: [{ name: "instant", required: true }, { name: "days", type: "int", required: true }] }
+    let ts_add_months_cmd = { name: "ts-add-months", help: "add calendar months to an instant", positionals: [{ name: "instant", required: true }, { name: "months", type: "int", required: true }] }
+    let span = { name: "span", help: "parse an ISO 8601 duration to milliseconds", positionals: [{ name: "duration", required: true, help: "P1DT2H" }] }
+    let span_format = { name: "span-format", help: "format milliseconds as an ISO 8601 duration", positionals: [{ name: "ms", type: "int", required: true }] }
+
+    let spec = { name: "kaal", version: "0.1.0", about: "kaal.crush from the command line.", epilog: "Exit status: 0 ok, 2 bad arguments.", subcommands: [date, add_days_cmd, add_months_cmd, at, ts_add_days_cmd, ts_add_months_cmd, span, span_format] }
+
+    facet_run(spec, { date: |args| => show_date(spec, args), "add-days": |args| => add_days(spec, args), "add-months": |args| => add_months(spec, args), at: |args| => show_instant(spec, args), "ts-add-days": |args| => instant_add_days(spec, args), "ts-add-months": |args| => instant_add_months(spec, args), span: |args| => show_span(spec, args), "span-format": |args| => format_span(spec, args) })
+}

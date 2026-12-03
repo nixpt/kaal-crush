@@ -1,0 +1,78 @@
+// Tests for spans in kaal.crush. A Span is Int milliseconds.
+
+import kaal { span_millis, span_seconds, span_minutes, span_hours, span_days, span_weeks }
+import kaal { span_add, span_sub, span_mul, span_neg, span_abs, span_is_negative, span_compare }
+import kaal { spans_equal, span_to_iso8601, span_parse_iso8601 }
+import lib.support { check_int, check_str, check_bool, check_false, check_ok, check_err }
+import crush_test { suite_new, suite_test, suite_run }
+
+fn main() {
+    let s = suite_new("kaal.span", "tests/test_span.crush")
+    suite_test(s, "span", || {
+        check_int("millis", span_millis(7), 7)
+        check_int("seconds", span_seconds(1), 1000)
+        check_int("minutes", span_minutes(1), 60000)
+        check_int("hours", span_hours(1), 3600000)
+        check_int("days", span_days(1), 86400000)
+        check_int("weeks", span_weeks(1), 604800000)
+
+        check_int("add", span_add(span_hours(1), span_minutes(30)), 5400000)
+        check_int("sub", span_sub(span_hours(1), span_minutes(30)), 1800000)
+        check_int("mul", span_mul(span_minutes(90), 2), 10800000)
+        check_int("neg", span_neg(span_seconds(3)), -3000)
+        check_int("abs", span_abs(span_seconds(-3)), 3000)
+        check_bool("is negative", span_is_negative(span_seconds(-1)))
+        check_false("not negative", span_is_negative(0))
+        check_int("compare", span_compare(span_seconds(1), span_seconds(2)), -1)
+        check_int("compare eq", span_compare(span_seconds(2), span_seconds(2)), 0)
+        check_bool("equal", spans_equal(span_minutes(1), span_seconds(60)))
+
+        check_str("zero", span_to_iso8601(0), "PT0S")
+        check_str("ninety", span_to_iso8601(span_minutes(90)), "PT1H30M")
+        check_str("seconds only", span_to_iso8601(span_seconds(45)), "PT45S")
+        check_str("day and hours", span_to_iso8601(span_hours(26)), "P1DT2H")
+        check_str("whole day", span_to_iso8601(span_days(1)), "P1D")
+        check_str("week", span_to_iso8601(span_weeks(1)), "P7D")
+        check_str("negative", span_to_iso8601(span_neg(span_seconds(3))), "-PT3S")
+        check_str("half second", span_to_iso8601(500), "PT0.5S")
+        check_str("fifty ms", span_to_iso8601(50), "PT0.05S")
+        check_str("five ms", span_to_iso8601(5), "PT0.005S")
+        check_str("seconds and ms", span_to_iso8601(1500), "PT1.5S")
+        check_str("hours and ms", span_to_iso8601(3600500), "PT1H0.5S")
+
+        check_ok("parse hours", span_parse_iso8601("PT1H"), 3600000)
+        check_ok("parse mixed", span_parse_iso8601("PT1H30M"), 5400000)
+        check_ok("parse days", span_parse_iso8601("P1DT2H"), 93600000)
+        check_ok("parse negative", span_parse_iso8601("-PT3S"), -3000)
+        check_ok("parse fraction", span_parse_iso8601("PT0.5S"), 500)
+        check_ok("parse three digits", span_parse_iso8601("PT0.050S"), 50)
+        check_ok("parse long fraction", span_parse_iso8601("PT0.5009S"), 500)
+        check_ok("parse zero", span_parse_iso8601("PT0S"), 0)
+        check_ok("parse seconds", span_parse_iso8601("PT90S"), 90000)
+
+        check_err("parse empty", span_parse_iso8601(""))
+        check_err("parse bare P", span_parse_iso8601("P"))
+        check_err("parse bare PT", span_parse_iso8601("PT"))
+        check_err("parse no P", span_parse_iso8601("1H"))
+        check_err("parse unknown unit", span_parse_iso8601("PT1X"))
+        check_err("parse missing unit", span_parse_iso8601("PT1"))
+        check_err("parse minutes fraction", span_parse_iso8601("PT1.5M"))
+        check_err("parse words", span_parse_iso8601("soon"))
+        check_err("parse hours before T", span_parse_iso8601("P1H"))
+        check_err("parse negative sign only", span_parse_iso8601("-"))
+        check_err("parse non-ascii unit", span_parse_iso8601("P1Dé"))
+        check_err("parse non-ascii component", span_parse_iso8601("PT1éS"))
+
+        // Round trip through the printer.
+        let values = [0, 1, 500, 1000, 59999, 60000, 3600000, 93600000, -3000]
+        let i = 0
+        while i < len(values) {
+            let text = span_to_iso8601(values[i])
+            check_ok("round trip " + text, span_parse_iso8601(text), values[i])
+            i = i + 1
+        }
+
+        check_str("normalise seconds", span_to_iso8601(90000), "PT1M30S")
+    })
+    suite_run(s, "text", "")
+}

@@ -1,0 +1,107 @@
+// Tests for timelines (canonical interval arrays) in kaal.crush.
+
+import kaal { interval_new, interval_is_empty, timeline_insert, timeline_remove }
+import kaal { timeline_contains, timeline_covers, timeline_duration, timeline_segment_count }
+import kaal { timeline_gaps, timeline_bounding, timeline_union, timeline_intersection }
+import kaal { timeline_difference, timeline_is_canonical, timeline_to_string }
+import lib.support { check_int, check_str, check_bool, check_false }
+import crush_test { suite_new, suite_test, suite_run }
+
+fn main() {
+    let s = suite_new("kaal.timeline", "tests/test_timeline.crush")
+    suite_test(s, "timeline", || {
+        let empty = []
+        check_int("empty duration", timeline_duration(empty), 0)
+        check_int("empty count", timeline_segment_count(empty), 0)
+        check_bool("empty bounding", interval_is_empty(timeline_bounding(empty)))
+        check_bool("empty canonical", timeline_is_canonical(empty))
+
+        // Overlapping inserts merge, and order does not matter.
+        let merged = timeline_insert([], interval_new(0, 2000))
+        merged = timeline_insert(merged, interval_new(1000, 3000))
+        check_int("merged count", timeline_segment_count(merged), 1)
+        check_int("merged start", merged[0].start, 0)
+        check_int("merged end", merged[0].end, 3000)
+        check_int("merged duration", timeline_duration(merged), 3000)
+
+        let ordered = timeline_insert([], interval_new(2000, 3000))
+        ordered = timeline_insert(ordered, interval_new(0, 1000))
+        ordered = timeline_insert(ordered, interval_new(500, 2500))
+        check_int("ordered count", timeline_segment_count(ordered), 1)
+        check_int("ordered end", ordered[0].end, 3000)
+
+        // A gap keeps two segments; touching segments merge into one.
+        let gapped = timeline_insert([], interval_new(1000, 2000))
+        gapped = timeline_insert(gapped, interval_new(0, 1000))
+        check_int("touching count", timeline_segment_count(gapped), 1)
+
+        let split = timeline_insert([], interval_new(0, 1000))
+        split = timeline_insert(split, interval_new(2000, 3000))
+        check_int("gapped count", timeline_segment_count(split), 2)
+        check_int("gapped duration", timeline_duration(split), 2000)
+        check_int("gap count", len(timeline_gaps(split)), 1)
+        check_int("gap start", timeline_gaps(split)[0].start, 1000)
+        check_int("gap end", timeline_gaps(split)[0].end, 2000)
+        check_bool("canonical", timeline_is_canonical(split))
+
+        check_bool("contains", timeline_contains(split, 2500))
+        check_false("gap is empty", timeline_contains(split, 1500))
+        check_bool("covers", timeline_covers(split, interval_new(2000, 3000)))
+        check_false("covers across gap", timeline_covers(split, interval_new(500, 2500)))
+
+        let bounds = timeline_bounding(split)
+        check_int("bounding start", bounds.start, 0)
+        check_int("bounding end", bounds.end, 3000)
+
+        // Removing punches a hole and splits the containing segment.
+        let day = timeline_insert([], interval_new(0, 1000))
+        let holed = timeline_remove(day, interval_new(400, 600))
+        check_int("holed count", timeline_segment_count(holed), 2)
+        check_int("holed left", holed[0].end, 400)
+        check_int("holed right", holed[1].start, 600)
+        check_int("holed duration", timeline_duration(holed), 800)
+
+        let emptied = timeline_remove(day, interval_new(-10, 1010))
+        check_int("removed all", timeline_segment_count(emptied), 0)
+
+        let untouched = timeline_remove(day, interval_new(2000, 3000))
+        check_int("removed none", timeline_segment_count(untouched), 1)
+
+        // Set algebra.
+        let first_iv = interval_new(0, 2000)
+        let second_iv = interval_new(3000, 4000)
+        let a = timeline_insert(timeline_insert([], first_iv), second_iv)
+        let b = timeline_insert([], interval_new(1000, 3500))
+
+        // b bridges the gap in a, so the union is a single segment.
+        let union = timeline_union(a, b)
+        check_int("union count", timeline_segment_count(union), 1)
+        check_int("union start", union[0].start, 0)
+        check_int("union end", union[0].end, 4000)
+        check_int("union duration", timeline_duration(union), 4000)
+
+        let common = timeline_intersection(a, b)
+        check_int("intersection count", timeline_segment_count(common), 2)
+        check_int("intersection first start", common[0].start, 1000)
+        check_int("intersection first end", common[0].end, 2000)
+        check_int("intersection second start", common[1].start, 3000)
+        check_int("intersection second end", common[1].end, 3500)
+        check_int("intersection duration", timeline_duration(common), 1500)
+
+        let difference = timeline_difference(a, b)
+        check_int("difference count", timeline_segment_count(difference), 2)
+        check_int("difference first start", difference[0].start, 0)
+        check_int("difference first end", difference[0].end, 1000)
+        check_int("difference second start", difference[1].start, 3500)
+        check_int("difference second end", difference[1].end, 4000)
+        check_int("difference duration", timeline_duration(difference), 1500)
+
+        // Empty inserts are dropped, never stored.
+        let ignored = timeline_insert([], interval_new(7, 7))
+        check_int("empty insert", timeline_segment_count(ignored), 0)
+
+        let rendered = timeline_to_string(timeline_insert([], interval_new(0, 1000)))
+        check_str("to string", rendered, "[1970-01-01T00:00:00Z/1970-01-01T00:00:01Z]")
+    })
+    suite_run(s, "text", "")
+}
