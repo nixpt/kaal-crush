@@ -107,6 +107,70 @@ fn main() {
         check_int("compare eq", date_compare(date_ymd(2024, 1, 1), date_ymd(2024, 1, 1)), 0)
         check_int("compare gt", date_compare(date_ymd(2024, 3, 1), date_ymd(2024, 2, 1)), 1)
         check_bool("equals", date_equals(date_ymd(2024, 1, 1), date_ymd(2024, 1, 1)))
+
+        // Years before 0 carry a sign; year 0 and ordinary years are unchanged.
+        check_str("negative year", date_to_string(date_ymd(-5, 6, 1)), "-0005-06-01")
+        check_str("year zero", date_to_string(date_ymd(0, 1, 1)), "0000-01-01")
+        check_str("year one", date_to_string(date_ymd(1, 1, 1)), "0001-01-01")
+
+        // Months cannot go below year 1.
+        check_str("first day", date_to_string(date_add_months(date_ymd(1, 1, 31), 0)), "0001-01-31")
+        check_str("to year one", date_to_string(date_add_months(date_ymd(1, 3, 31), -2)), "0001-01-31")
+        let threw = false
+        try {
+            date_add_months(date_ymd(1, 1, 1), -1)
+        } catch e {
+            threw = true
+        }
+        check_bool("below year 1 throws", threw)
+        let threw_far = false
+        try {
+            date_add_months(date_ymd(2024, 1, 1), -30000)
+        } catch e {
+            threw_far = true
+        }
+        check_bool("far below year 1 throws", threw_far)
+
+        // Years past 9999 are refused too.
+        check_str("to year 9999", date_to_string(date_add_months(date_ymd(9999, 5, 28), 7)), "9999-12-28")
+        check_str("year 9999 clamp", date_to_string(date_add_months(date_ymd(9999, 1, 31), 11)), "9999-12-31")
+        let above = false
+        try {
+            date_add_months(date_ymd(9999, 5, 28), 12)
+        } catch e {
+            above = true
+        }
+        check_bool("above year 9999 throws", above)
+        let above_far = false
+        try {
+            date_add_months(date_ymd(2024, 1, 1), 100000)
+        } catch e {
+            above_far = true
+        }
+        check_bool("far above year 9999 throws", above_far)
+
+        // date_add_days is bounded the same way.
+        check_str("last day", date_to_string(date_add_days(date_ymd(9999, 12, 30), 1)), "9999-12-31")
+        check_str("first day by days", date_to_string(date_add_days(date_ymd(1, 1, 2), -1)), "0001-01-01")
+        let days_above = false
+        try {
+            date_add_days(date_ymd(9999, 12, 31), 1)
+        } catch e {
+            days_above = true
+        }
+        check_bool("days above 9999 throws", days_above)
+        let days_below = false
+        try {
+            date_add_days(date_ymd(1, 1, 1), -1)
+        } catch e {
+            days_below = true
+        }
+        check_bool("days below year 1 throws", days_below)
+
+        // Validity predicates stop at 9999.
+        check_false("year 10000 invalid", date_valid(10000, 1, 1))
+        check_false("year 10000 ordinal invalid", date_ordinal_valid(10000, 1))
+        check_bool("year 9999 valid", date_valid(9999, 12, 31))
     })
     suite_run(s, "text", "")
 }

@@ -10,7 +10,10 @@
 // UTC — the same unit as Crush's own `time.now_ms` / `time.format`, so values
 // move between the two without conversion. One Int covers +/-292 million
 // years, so every civil date kaal supports fits; sub-millisecond precision is
-// not modelled. A **Date is simply its Int day number** since 1970-01-01 (no
+// not modelled. At the very extreme, spans should stay within +/-(2^63 - 1) ms:
+// `span_neg`, `span_abs` and `0 - x` on the minimum Int overflow (a runtime
+// error). Only `span_to_iso8601` special-cases the minimum Int, so every
+// representable span can be printed. A **Date is simply its Int day number** since 1970-01-01 (no
 // wrapper struct), which keeps date arithmetic and comparisons as plain Int
 // math and lets a date sit in an array or a map unchanged.
 //
@@ -25,6 +28,10 @@
 // A Timeline is a plain array of Interval in canonical order (sorted,
 // disjoint, merged) and a Schedule is a map, because a struct field cannot
 // have an array type in Crush. Everything is functions: no impl blocks.
+//
+// Rejected on purpose: the leap second (`23:59:60`) and the year 0000. Dates
+// run from 0001-01-01 to 9999-12-31, and an RFC 3339 instant whose UTC value
+// falls outside that range is rejected at parse time.
 //
 // No capability is used, so a program importing this needs no grant at all.
 
@@ -185,6 +192,11 @@ pub fn spans_equal(a, b) { return a == b }
 // zero components are omitted and days are the largest unit.
 pub fn span_to_iso8601(span) {
     if span == 0 { return "PT0S" }
+    // The minimum Int cannot be negated; its magnitude is 2^63 ms.
+    // (Compared by sum: Int comparisons near the extremes are not exact.)
+    if span < 0 {
+        if span + 9223372036854775807 < 0 { return "-P106751991167DT7H12M55.808S" }
+    }
     let sign = ""
     let rest = span
     if span < 0 {
@@ -215,9 +227,13 @@ pub fn span_to_iso8601(span) {
     return out
 }
 
-// Parses `[-]P[nD][T[nH][nM][n[.fff]S]]`; fractions are truncated to
-// milliseconds. `ok` is false for `""`, `"P"`, `"PT"`, `"1H"`, unknown units,
-// a fraction on a unit that takes none, and hours before `T`.
+// Parses `[-]P[nD][T[nH][nM][n[.fff]S]]`. A fraction is allowed on hours
+// (`PT0.5H` is 30 minutes: scaled, then truncated to milliseconds) and on
+// seconds (truncated to milliseconds); on days and minutes it is rejected, not
+// scaled. Each unit may appear once, in the order D, H, M, S, and a `T` must be
+// followed by at least one time component. `ok` is false for `""`, `"P"`,
+// `"PT"`, `"P1DT"`, `"1H"`, `"PT1H1H"`, `"PT1S1H"`, unknown units, a fraction
+// on a unit that takes none, and hours before `T`.
 pub fn span_parse_iso8601(text) {
     let n = str.len(text)
     if n == 0 { return no_int() }
@@ -235,6 +251,9 @@ pub fn span_parse_iso8601(text) {
     let total = 0
     let components = 0
     let in_time = false
+    let time_components = 0
+    let last_rank = 0
+    let day_seen = false
     while i < n {
         let ch = str.char_at(text, i)
         if ch == "T" {
@@ -248,17 +267,14 @@ pub fn span_parse_iso8601(text) {
             let value = digits_to_int(str.substring(text, start, i))
             if value < 0 { return no_int() }
 
-            let fraction = 0
+            // The fraction digits, kept as text until the unit is known.
+            let frac_text = ""
             if i < n && str.char_at(text, i) == "." {
                 i = i + 1
                 let frac_start = i
                 while i < n && is_digit(str.char_at(text, i)) { i = i + 1 }
                 if i == frac_start { return no_int() }
-                let keep = str.substring(text, frac_start, i)
-                if str.len(keep) > 3 { keep = str.substring(keep, 0, 3) }
-                while str.len(keep) < 3 { keep = keep + "0" }
-                fraction = digits_to_int(keep)
-                if fraction < 0 { return no_int() }
+                frac_text = str.substring(text, frac_start, i)
             }
 
             if i >= n { return no_int() }
@@ -266,28 +282,46 @@ pub fn span_parse_iso8601(text) {
             i = i + 1
             if in_time {
                 if unit == "H" {
-                    total = total + value * 3600000 + fraction
+                    if last_rank >= 1 { return no_int() }
+                    last_rank = 1
+                    // Six fraction digits, scaled: f / 10^6 hours = f * 36 / 10 ms.
+                    let keep = frac_text
+                    if str.len(keep) > 6 { keep = str.substring(keep, 0, 6) }
+                    while str.len(keep) < 6 { keep = keep + "0" }
+                    let scaled = floor_div(digits_to_int(keep) * 36, 10)
+                    total = total + value * 3600000 + scaled
                 } else {
                     if unit == "M" {
-                        if fraction != 0 { return no_int() }
+                        if last_rank >= 2 { return no_int() }
+                        last_rank = 2
+                        if str.len(frac_text) > 0 { return no_int() }
                         total = total + value * 60000
                     } else {
                         if unit == "S" {
-                            total = total + value * 1000 + fraction
+                            if last_rank >= 3 { return no_int() }
+                            last_rank = 3
+                            let keep = frac_text
+                            if str.len(keep) > 3 { keep = str.substring(keep, 0, 3) }
+                            while str.len(keep) < 3 { keep = keep + "0" }
+                            total = total + value * 1000 + digits_to_int(keep)
                         } else {
                             return no_int()
                         }
                     }
                 }
+                time_components = time_components + 1
             } else {
                 if unit != "D" { return no_int() }
-                if fraction != 0 { return no_int() }
+                if day_seen { return no_int() }
+                day_seen = true
+                if str.len(frac_text) > 0 { return no_int() }
                 total = total + value * 86400000
             }
             components = components + 1
         }
     }
     if components == 0 { return no_int() }
+    if in_time && time_components == 0 { return no_int() }
     if sign < 0 { return ok_int(0 - total) }
     return ok_int(total)
 }
@@ -325,9 +359,9 @@ pub fn date_days_in_month(y, m) {
     return 31
 }
 
-// Year 1 or later, month 1..12, day in that month.
+// Year 1..9999, month 1..12, day in that month.
 pub fn date_valid(y, m, d) {
-    if y < 1 { return false }
+    if y < 1 || y > 9999 { return false }
     let length = date_days_in_month(y, m)
     if length == 0 { return false }
     return d >= 1 && d <= length
@@ -397,7 +431,7 @@ pub fn date_ordinal(days) {
 }
 
 pub fn date_ordinal_valid(y, ordinal) {
-    if y < 1 { return false }
+    if y < 1 || y > 9999 { return false }
     if ordinal < 1 { return false }
     if ordinal > 365 {
         if ordinal == 366 && date_is_leap(y) { return true }
@@ -411,15 +445,22 @@ pub fn date_from_ordinal(y, ordinal) {
     return date_ymd(y, 1, 1) + ordinal - 1
 }
 
+// Throws when the result is outside 0001-01-01..9999-12-31, like
+// `date_add_months`. (`date_ymd` and `date_from_ordinal` are total and assume
+// valid input; check `date_valid` / `date_ordinal_valid` first.)
 pub fn date_add_days(days, count) {
-    return days + count
+    let result = days + count
+    if result < -719162 || result > 2932896 { throw "kaal: date_add_days: result is outside years 1..9999" }
+    return result
 }
 
 // Calendar months, clamping the day to the end of the target month — so
-// 2024-01-31 + 1 month is 2024-02-29, as in kaal and chrono.
+// 2024-01-31 + 1 month is 2024-02-29, as in kaal and chrono. Throws when the
+// result would fall outside years 1..9999 (0001-01-01..9999-12-31).
 pub fn date_add_months(days, months) {
     let total = date_year(days) * 12 + (date_month(days) - 1) + months
     let y = floor_div(total, 12)
+    if y < 1 || y > 9999 { throw "kaal: date_add_months: result is outside years 1..9999" }
     let m = floor_mod(total, 12) + 1
     let d = min_int(date_day(days), date_days_in_month(y, m))
     return date_ymd(y, m, d)
@@ -433,8 +474,16 @@ pub fn date_compare(a, b) {
 
 pub fn date_equals(a, b) { return a == b }
 
+// Years before 0 carry a sign (`-0005-06-01`); year 0 is `0000`. Years past
+// 9999 print with more digits.
 pub fn date_to_string(days) {
-    return pad4(date_year(days)) + "-" + pad2(date_month(days)) + "-" + pad2(date_day(days))
+    let y = date_year(days)
+    let sign = ""
+    if y < 0 {
+        sign = "-"
+        y = 0 - y
+    }
+    return sign + pad4(y) + "-" + pad2(date_month(days)) + "-" + pad2(date_day(days))
 }
 
 // Strict `YYYY-MM-DD`. `ok` is false for any other shape or an impossible day
@@ -517,7 +566,9 @@ pub fn ts_to_rfc3339(instant) {
 
 // `YYYY-MM-DDTHH:MM:SS[.fff...](Z|+HH:MM|-HH:MM)`, `T`/`Z` in either case.
 // Fractions are truncated to milliseconds. `ok` is false when malformed or a
-// field is out of range, including 2023-02-29.
+// field is out of range, including 2023-02-29, or when the UTC instant falls
+// outside 0001-01-01T00:00:00Z..9999-12-31T23:59:59.999Z (for example
+// `0001-01-01T00:00:00+00:01`).
 pub fn ts_parse_rfc3339(text) {
     let n = str.len(text)
     if n < 20 { return no_int() }
@@ -570,15 +621,23 @@ pub fn ts_parse_rfc3339(text) {
     if i != n { return no_int() }
 
     if !ts_civil_valid(y, m, d, hh, mm, ss, millis) { return no_int() }
-    return ok_int(ts_from_civil(y, m, d, hh, mm, ss, millis) - offset_ms)
+    let instant = ts_from_civil(y, m, d, hh, mm, ss, millis) - offset_ms
+    // The UTC value must itself be a supported date: 0001-01-01..9999-12-31.
+    if instant < ts_from_civil(1, 1, 1, 0, 0, 0, 0) { return no_int() }
+    if instant > ts_from_civil(9999, 12, 31, 23, 59, 59, 999) { return no_int() }
+    return ok_int(instant)
 }
 
-// Add elapsed time, keeping the time of day.
+// Add elapsed time, keeping the time of day. Throws when the result is
+// outside 0001-01-01T00:00:00Z..9999-12-31T23:59:59.999Z.
 pub fn ts_add_days(instant, count) {
-    return instant + count * 86400000
+    let result = instant + count * 86400000
+    if result < -62135596800000 || result > 253402300799999 { throw "kaal: ts_add_days: result is outside years 1..9999" }
+    return result
 }
 
-// Add calendar months, clamping the day and keeping the time of day.
+// Add calendar months, clamping the day and keeping the time of day. Throws
+// like `date_add_months` when the result is outside years 1..9999.
 pub fn ts_add_months(instant, months) {
     return date_add_months(date_of_instant(instant), months) * 86400000 + time_of_day(instant)
 }
@@ -667,14 +726,22 @@ pub fn interval_equals(a, b) {
     return a.start == b.start && a.end == b.end
 }
 
+// Most pieces `interval_chunks` will build; past it the call throws.
+pub fn interval_chunks_max() { return 100000 }
+
 // Consecutive pieces of at most `size` (kaal's chunks). [] when size <= 0.
+// Throws when the interval would need more than `interval_chunks_max()`
+// (100000) pieces, so a tiny `size` cannot exhaust memory or the step quota.
 pub fn interval_chunks(interval, size) {
     let out = []
     if size <= 0 { return out }
+    let width = interval.end - interval.start
+    let count = floor_div(width + size - 1, size)
+    if count > interval_chunks_max() { throw "kaal: interval_chunks: more than 100000 chunks" }
     let cursor = interval.start
     while cursor < interval.end {
         let end = min_int(cursor + size, interval.end)
-        out = out + [Interval { start: cursor, end: end }]
+        out.push(Interval { start: cursor, end: end })
         cursor = end
     }
     return out
@@ -707,14 +774,14 @@ pub fn timeline_insert(timeline, interval) {
             current = interval_hull(segment, current)
         } else {
             if !placed && current.end < segment.start {
-                out = out + [current]
+                out.push(current)
                 placed = true
             }
-            out = out + [segment]
+            out.push(segment)
         }
         i = i + 1
     }
-    if !placed { out = out + [current] }
+    if !placed { out.push(current) }
     return out
 }
 
@@ -732,13 +799,13 @@ pub fn timeline_remove(timeline, hole) {
     while i < len(timeline) {
         let segment = timeline[i]
         if !interval_intersects(segment, hole) {
-            out = out + [segment]
+            out.push(segment)
         } else {
             if segment.start < hole.start {
-                out = out + [Interval { start: segment.start, end: hole.start }]
+                out.push(Interval { start: segment.start, end: hole.start })
             }
             if segment.end > hole.end {
-                out = out + [Interval { start: hole.end, end: segment.end }]
+                out.push(Interval { start: hole.end, end: segment.end })
             }
         }
         i = i + 1
@@ -786,7 +853,7 @@ pub fn timeline_gaps(timeline) {
         let previous_end = timeline[i - 1].end
         let next_start = timeline[i].start
         if next_start > previous_end {
-            out = out + [Interval { start: previous_end, end: next_start }]
+            out.push(Interval { start: previous_end, end: next_start })
         }
         i = i + 1
     }
@@ -929,7 +996,7 @@ pub fn schedule_occurrences(schedule, anchor, end, limit) {
         let cursor = anchor
         while len(out) < limit {
             if end != null && cursor >= end { return out }
-            out = out + [cursor]
+            out.push(cursor)
             cursor = cursor + step
         }
         return out
@@ -941,7 +1008,7 @@ pub fn schedule_occurrences(schedule, anchor, end, limit) {
         let cursor = anchor
         while len(out) < limit {
             if end != null && cursor >= end { return out }
-            out = out + [cursor]
+            out.push(cursor)
             step = step + 1
             cursor = ts_add_months(anchor, count * step)
         }
@@ -962,7 +1029,7 @@ pub fn schedule_occurrences(schedule, anchor, end, limit) {
             let instant = day * 86400000 + clock
             if instant >= anchor {
                 if end != null && instant >= end { return out }
-                out = out + [instant]
+                out.push(instant)
                 produced = produced + 1
             }
         }
@@ -973,7 +1040,8 @@ pub fn schedule_occurrences(schedule, anchor, end, limit) {
 }
 
 // First occurrence strictly after `after`. `ok` is false for an invalid
-// schedule, or when no monthly occurrence turns up within 1200 months.
+// schedule. A monthly schedule is solved arithmetically, so it finds the
+// answer however far out `after` is.
 pub fn schedule_next(schedule, anchor, after) {
     if !schedule_is_valid(schedule) { return no_int() }
     let kind = schedule["kind"]
@@ -987,8 +1055,14 @@ pub fn schedule_next(schedule, anchor, after) {
 
     if kind == "months" {
         let count = schedule["months"]
+        // Candidate k lands `count * k` months after the anchor's month, so the
+        // answer is k0 or k0 + 1, where k0 is the number of whole cadence steps
+        // between the anchor's month and the month of `after`.
+        let gap = (ts_year(after) * 12 + ts_month(after)) - (ts_year(anchor) * 12 + ts_month(anchor))
         let step = 0
-        while step < 1200 {
+        if gap > 0 { step = floor_div(gap, count) }
+        let last = step + 2
+        while step <= last {
             let candidate = ts_add_months(anchor, count * step)
             if candidate > after { return ok_int(candidate) }
             step = step + 1

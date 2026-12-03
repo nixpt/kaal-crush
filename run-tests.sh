@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Runs every tests/test_*.crush. Each is a crush-test suite that exits 0 on
+# Runs every tests/test_*.crush, then tests/quota_far_future.crush under the default quota. Each is a crush-test suite that exits 0 on
 # success. `-L src` finds kaal.crush; CRUSH_TEST_DIR (default ../crush-test/src)
 # finds crush_test.crush.
 set -uo pipefail
@@ -20,6 +20,14 @@ for test in tests/test_*.crush; do
         printf '%s\n' "$output"
     fi
 done
+
+# Default step quota on purpose (no --max-steps): see the file header.
+if ! output=$(crush run -L src tests/quota_far_future.crush 2>&1); then
+    printf '%s\n%s\n' "FAILED: tests/quota_far_future.crush" "$output"
+    failed=1
+else
+    printf '%s\n' "$output"
+fi
 
 if [ "$failed" -ne 0 ]; then
     exit 1

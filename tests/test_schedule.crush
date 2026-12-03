@@ -114,6 +114,24 @@ fn main() {
         // A daily span over a month is unaffected by calendar length.
         let daily = schedule_occurrences(schedule_every(span_days(1)), 0, null, 3)
         check_int("daily", daily[2], 172800000)
+
+        // Monthly schedules far from the anchor are solved arithmetically.
+        let monthly = schedule_months(1)
+        let jan31 = at(2024, 1, 31, 9, 30)
+        check_ok("clamped far out", schedule_next(monthly, jan31, at(2124, 3, 1, 0, 0)), at(2124, 3, 31, 9, 30))
+        check_ok("feb clamp far out", schedule_next(monthly, jan31, at(2124, 2, 1, 0, 0)), at(2124, 2, 29, 9, 30))
+        check_ok("strictly after far out", schedule_next(monthly, jan31, at(2124, 3, 31, 9, 30)), at(2124, 4, 30, 9, 30))
+        check_ok("next at anchor month", schedule_next(monthly, jan31, jan31), at(2024, 2, 29, 9, 30))
+        check_ok("before anchor", schedule_next(monthly, jan31, 0), jan31)
+        check_ok("quarterly far out", schedule_next(schedule_months(3), jan31, at(3024, 7, 1, 0, 0)), at(3024, 7, 31, 9, 30))
+        check_ok("yearly far out", schedule_next(schedule_months(12), jan31, at(2500, 2, 1, 0, 0)), at(2501, 1, 31, 9, 30))
+        let far = schedule_next(schedule_months(7), jan31, at(2600, 5, 5, 5, 5))
+        check_bool("sevenths far out", far.ok)
+        // Agrees with stepping through the occurrences.
+        let walked = schedule_occurrences(schedule_months(7), jan31, null, 40)
+        let probe = walked[30] - 1
+        check_ok("matches occurrences", schedule_next(schedule_months(7), jan31, probe), walked[30])
+        check_ok("matches occurrences strictly", schedule_next(schedule_months(7), jan31, walked[30]), walked[31])
     })
     suite_run(s, "text", "")
 }
