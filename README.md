@@ -120,3 +120,8 @@ Long import lists are split across several `import` statements of the same
 module — a single list cannot be wrapped (a multi-line list does not parse) and
 polish never reflows, so `import kaal { a, b }` plus `import kaal { c, d }` is
 the shape that fits in 100 columns.
+
+## License
+
+Licensed under either of [MIT](LICENSE-MIT) or [Apache License 2.0](LICENSE-APACHE) at
+your option.
